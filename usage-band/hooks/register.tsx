@@ -1,0 +1,785 @@
+import { atom, read, update } from 'claude-code'
+import type { Color, EngineInterface, Register, SessionUsage, TurnUsage } from 'claude-code'
+
+import type { Cache, Category, Controls, Fill, Limit, PromptRow, PromptUsage } from '../types'
+import {
+  barParts,
+  compact,
+  duration,
+  limitLabel,
+  toneOf,
+  usd,
+  windowLabel,
+  type Tone,
+} from './format'
+
+const PANE = 'usage'
+const TICK_MS = 15_000
+/** Transcript rows kept for drawing; older ones scroll far out of view. */
+const MAX_ROWS = 300
+
+const fillAtom = atom({ plugin: 'usage-band', key: 'fill' } as const, null, { shape: 'fill-1' })
+const limitsAtom = atom({ plugin: 'usage-band', key: 'planLimits' } as const, [], { shape: 'limits-1' })
+const currentAtom = atom({ plugin: 'usage-band', key: 'current' } as const, null, { shape: 'prompt-2' })
+const lastAtom = atom({ plugin: 'usage-band', key: 'last' } as const, null, { shape: 'prompt-2' })
+const rowsAtom = atom({ plugin: 'usage-band', key: 'promptRows' } as const, [], { shape: 'rows-1' })
+const totalsAtom = atom(
+  { plugin: 'usage-band', key: 'totals' } as const,
+  { prompts: 0, input: 0, cached: 0, output: 0 },
+  { shape: 'totals-1' },
+)
+const costAtom = atom({ plugin: 'usage-band', key: 'costUsd' } as const, null)
+const cacheAtom = atom({ plugin: 'usage-band', key: 'cache' } as const, null, { shape: 'cache-1' })
+const modelAtom = atom({ plugin: 'usage-band', key: 'model' } as const, null)
+const controlsAtom = atom(
+  { plugin: 'usage-band', key: 'controls' } as const,
+  { autoCompact: null, window: null, windowOptions: [], isWindowLocked: false },
+  { shape: 'controls-1' },
+)
+const tickAtom = atom({ plugin: 'usage-band', key: 'tick' } as const, 0)
+const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
+
+async function openPane($: EngineInterface): Promise<void> {
+  const { isPlaced } = await $.ui.open({ id: PANE, title: 'Usage' })
+  await update($, paneOpenAtom, () => isPlaced)
+}
+
+/** Open the pane, or close it when it's already on screen. */
+async function togglePane($: EngineInterface): Promise<void> {
+  const pane = (await $.ui.panes()).find(p => p.id === PANE)
+  if (pane?.isPlaced && pane.isShown) {
+    await $.ui.close({ id: PANE })
+    await update($, paneOpenAtom, () => false)
+  } else {
+    await openPane($)
+  }
+}
+
+function contextColor(fill: Fill | null): Color {
+  if (fill === null || fill.percent === null) return 'claude'
+  const compactPercent =
+    fill.compactAt !== null ? Math.round((fill.compactAt / fill.window) * 100) : null
+  const tone =
+    compactPercent !== null
+      ? toneOf(fill.percent, compactPercent - 15, compactPercent - 5)
+      : toneOf(fill.percent, 75, 90)
+
+  return tone ?? 'claude'
+}
+
+// ---------------------------------------------------------------------------
+// Reading the engine's figures
+
+function limitsOf(usage: Pick<SessionUsage, 'rateLimits'>): Limit[] {
+  return usage.rateLimits.map(l => ({
+    kind: l.kind,
+    percentUsed: l.percentUsed,
+    resetsAt: l.resetsAt ?? null,
+  }))
+}
+
+function cacheOf(usage: Pick<SessionUsage, 'promptCache'>): Cache | null {
+  const c = usage.promptCache
+
+  return c ? { isWarm: c.isWarm, expiresAt: c.expiresAt ?? null, ttl: c.ttl } : null
+}
+
+const BUFFERS = new Set(['autocompact_buffer', 'compact_buffer'])
+
+/** Everything at once, with the /context breakdown estimated locally (no API call). */
+async function refreshAll($: EngineInterface): Promise<Fill> {
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  const b = usage.context.breakdown
+  const categories: Category[] = (b?.categories ?? [])
+    .filter(c => !c.isDeferred && !(c.id !== undefined && BUFFERS.has(c.id)) && c.tokens > 0)
+    .map(c => ({ name: c.name, tokens: c.tokens, isFree: c.id === 'free_space' }))
+    .sort((x, y) => y.tokens - x.tokens)
+  const fill: Fill = {
+    tokens: usage.context.tokens ?? null,
+    window: usage.context.window,
+    percent: usage.context.percent ?? null,
+    compactAt:
+      b?.isAutoCompactEnabled && b.autoCompactThreshold ? b.autoCompactThreshold : null,
+    categories,
+  }
+
+  await update($, fillAtom, () => fill)
+  const limits = limitsOf(usage)
+  if (limits.length > 0) await update($, limitsAtom, () => limits)
+  await update($, costAtom, () => usage.cost?.usd ?? null)
+  await update($, cacheAtom, () => cacheOf(usage))
+
+  return fill
+}
+
+async function refreshControls($: EngineInterface): Promise<void> {
+  const rows = await $.config.list()
+  const auto = rows.find(r => r.key === 'autoCompact')
+  const win = rows.find(r => r.key === 'autoCompactWindow')
+  const controls: Controls = {
+    autoCompact: auto && typeof auto.value === 'boolean' ? auto.value : null,
+    window: win ? String(win.value) : null,
+    windowOptions: win?.options ? [...win.options] : [],
+    isWindowLocked: win?.isLocked ?? false,
+  }
+
+  await update($, controlsAtom, () => controls)
+}
+
+async function quietly(work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work()
+  } catch {
+    // A figure the engine could not give now arrives with the next measurement.
+  }
+}
+
+function addUsage(p: PromptUsage, u: TurnUsage): PromptUsage {
+  return {
+    ...p,
+    input: p.input + u.input_tokens,
+    cacheWrite: p.cacheWrite + u.cache_creation_input_tokens,
+    cached: p.cached + u.cache_read_input_tokens,
+    output: p.output + u.output_tokens,
+    model: u.model,
+  }
+}
+
+function inputOf(p: PromptUsage): number {
+  return p.input + p.cacheWrite + p.cached
+}
+
+function emptyPrompt(
+  turnId: string,
+  startedAt: number,
+  contextStart: number | null,
+  costStart: number | null = null,
+): PromptUsage {
+  return {
+    turnId,
+    startedAt,
+    endedAt: null,
+    requests: 0,
+    input: 0,
+    cacheWrite: 0,
+    cached: 0,
+    output: 0,
+    contextStart,
+    contextEnd: null,
+    model: null,
+    isAborted: false,
+    costStart,
+    costUsd: null,
+  }
+}
+
+/** A placed row's id: 1 to 64 of letters, digits, `_` and `-`. */
+function rowIdOf(turnId: string): string {
+  return `p-${turnId.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 64)
+}
+
+/** "~$0.08", or "<$0.01" for a prompt that barely moved the estimate. */
+function promptCost(costUsd: number): string {
+  return costUsd < 0.005 ? '<$0.01' : `~${usd(costUsd)}`
+}
+
+// ---------------------------------------------------------------------------
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+
+    await quietly(() =>
+      $.command.register({
+        name: 'usage-pane',
+        description: 'Open the usage pane: context, prompt tokens, plan limits, auto-compact',
+      }),
+    )
+    void openPane($).catch(() => undefined)
+
+    await quietly(() => refreshAll($))
+    await quietly(() => refreshControls($))
+    await quietly(async () => {
+      const model = await $.session.model()
+      await update($, modelAtom, () => model)
+    })
+
+    $.clock.every(TICK_MS, () => {
+      void $.clock
+        .now()
+        .then(now => update($, tickAtom, () => now))
+        .catch(() => undefined)
+    })
+
+    return result
+  })
+
+  on('command.run', { command: 'usage-pane' }, async $ => {
+    await openPane($)
+
+    return { text: 'Usage pane opened.' }
+  })
+
+  // -------------------------------------------------------------------------
+  // Other ways in: a chip beside the message box, and a right-click menu row.
+
+  on('ui.message', async ($, e, next) => {
+    const data = e.data as { toggle?: boolean } | null
+    if (e.element === 'usage-chip' && data !== null && data.toggle === true) {
+      await togglePane($)
+    }
+
+    return next(e)
+  })
+
+  on('ui.close', async ($, e, next) => {
+    const result = await next(e)
+    if (e.id === PANE) await update($, paneOpenAtom, () => false)
+
+    return result
+  })
+
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.props.maxColumns < 14 || (e.surface !== 'desktop' && e.surface !== 'terminal')) {
+      return next(e)
+    }
+
+    const fill = await read($, fillAtom)
+    const isOpen = await read($, paneOpenAtom)
+    const { Client } = $.ui.resolve(e)
+
+    return (
+      <Client
+        key="usage-chip"
+        module="./chip.tsx"
+        props={{ percent: fill?.percent ?? null, color: contextColor(fill), isOpen }}
+      />
+    )
+  })
+
+  on('ui.render', { component: 'ContextMenu' }, async ($, e) => {
+    const { Button, Text } = $.ui.resolve(e)
+    const fill = await read($, fillAtom)
+    const limits = await read($, limitsAtom)
+    const isOpen = await read($, paneOpenAtom)
+    const summary = [
+      fill?.percent != null ? `Context ${fill.percent}%` : null,
+      ...limits.map(l => `${limitLabel(l.kind)} ${l.percentUsed}%`),
+    ]
+      .filter(part => part !== null)
+      .join(' · ')
+
+    return (
+      <Button key="usage-pane" onPress={() => togglePane($)}>
+        {isOpen ? 'Close Usage pane' : 'Open Usage pane'}
+        {summary !== '' ? <Text dimColor>{summary}</Text> : null}
+      </Button>
+    )
+  })
+
+  on('session.measure', async ($, e, next) => {
+    await update($, fillAtom, previous => ({
+      tokens: e.context.tokens ?? null,
+      window: e.context.window,
+      percent: e.context.percent ?? null,
+      compactAt: previous?.compactAt ?? null,
+      categories: previous?.categories ?? [],
+    }))
+    if (e.rateLimits.length > 0) await update($, limitsAtom, () => limitsOf(e))
+    if (e.cost) await update($, costAtom, () => e.cost?.usd ?? null)
+    await update($, cacheAtom, () => cacheOf(e))
+
+    return next(e)
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId !== undefined) return next(e)
+
+    let contextStart: number | null = null
+    await quietly(async () => {
+      contextStart = (await $.session.usage()).context.tokens ?? null
+    })
+    const costStart = await read($, costAtom)
+    const prompt = emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart)
+    await update($, currentAtom, () => prompt)
+
+    return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    const response = yield* next(e)
+
+    if (e.agentId === undefined && response.usage) {
+      const usage = response.usage
+      await update($, currentAtom, p =>
+        p !== null && p.turnId === e.turnId
+          ? addUsage({ ...p, requests: p.requests + 1 }, usage)
+          : p,
+      )
+    }
+
+    return response
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    const result = await next(e)
+    if (e.agentId !== undefined) return result
+
+    const now = await $.clock.now()
+    let contextEnd: number | null = null
+    await quietly(async () => {
+      contextEnd = (await refreshAll($)).tokens
+    })
+
+    const running = await read($, currentAtom)
+    let finished: PromptUsage | null =
+      running !== null && running.turnId === e.turnId ? running : null
+    if (finished === null && e.usage) {
+      // Loaded mid-prompt: only the turn's own sum is known.
+      finished = addUsage(emptyPrompt(e.turnId, now - e.durationMs, null), e.usage)
+    }
+
+    if (finished !== null) {
+      const costEnd = await read($, costAtom)
+      const costUsd =
+        finished.costStart !== null && costEnd !== null
+          ? Math.max(0, costEnd - finished.costStart)
+          : null
+      const done: PromptUsage = {
+        ...finished,
+        endedAt: now,
+        contextEnd,
+        isAborted: e.isAborted,
+        costUsd,
+      }
+      await update($, lastAtom, () => done)
+      await update($, totalsAtom, t => ({
+        prompts: t.prompts + 1,
+        input: t.input + done.input + done.cacheWrite,
+        cached: t.cached + done.cached,
+        output: t.output + done.output,
+      }))
+
+      // A line under the reply in the transcript, for prompts that reached the model.
+      if (done.requests > 0 || inputOf(done) > 0) {
+        const id = rowIdOf(done.turnId)
+        const window = (await read($, fillAtom))?.window ?? null
+        await update($, rowsAtom, rows =>
+          [...rows.filter(r => r.id !== id), { id, prompt: done, window }].slice(-MAX_ROWS),
+        )
+        await quietly(() => $.ui.place({ id }))
+      }
+    }
+    await update($, currentAtom, () => null)
+
+    return result
+  })
+
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    await quietly(() => refreshAll($))
+
+    return result
+  })
+
+  on('config.set', async ($, e, next) => {
+    const result = await next(e)
+    if (e.key === 'autoCompact' || e.key === 'autoCompactWindow') {
+      await quietly(() => refreshControls($))
+      await quietly(() => refreshAll($))
+    }
+
+    return result
+  })
+
+  // -------------------------------------------------------------------------
+  // Each prompt's usage, as a line under its reply in the transcript.
+
+  on('ui.render', { component: 'Placed' }, async ($, e, next) => {
+    if (e.props.plugin !== 'usage-band') return next(e)
+    const rows: readonly PromptRow[] = await read($, rowsAtom)
+    const row = rows.find(r => r.id === e.props.id)
+    if (row === undefined) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const p = row.prompt
+    const input = inputOf(p)
+    const cachedPercent = input > 0 ? Math.round((p.cached / input) * 100) : null
+    const delta =
+      p.contextStart !== null && p.contextEnd !== null ? p.contextEnd - p.contextStart : null
+    const contextPercent =
+      p.contextEnd !== null && row.window !== null && row.window > 0
+        ? Math.round((p.contextEnd / row.window) * 100)
+        : null
+
+    const sep = <Text dimColor>{' · '}</Text>
+    const figure = (value: string, label: string, color?: Color) => (
+      <Text>
+        <Text color={color}>{value}</Text>
+        <Text dimColor>{` ${label}`}</Text>
+      </Text>
+    )
+
+    return (
+      <Box key={`prompt-usage-${row.id}`} flexDirection="row" paddingLeft={2}>
+        <Text size="footnote" tabular wrap="wrap">
+          <Text dimColor>{'↳ '}</Text>
+          {p.isAborted ? (
+            <Text>
+              <Text color="warning">stopped</Text>
+              {sep}
+            </Text>
+          ) : null}
+          {figure(compact(input), 'in')}
+          {cachedPercent !== null ? (
+            <Text>
+              {sep}
+              {figure(`${cachedPercent}%`, 'cached')}
+            </Text>
+          ) : null}
+          {sep}
+          {figure(compact(p.output), 'out', 'claude')}
+          {sep}
+          {figure(String(p.requests), p.requests === 1 ? 'request' : 'requests')}
+          {p.contextEnd !== null ? (
+            <Text>
+              {sep}
+              <Text dimColor>{'context '}</Text>
+              {delta !== null ? (
+                <Text>
+                  <Text>{`${delta >= 0 ? '+' : ''}${compact(delta)}`}</Text>
+                  <Text dimColor>{' → '}</Text>
+                </Text>
+              ) : null}
+              <Text>{compact(p.contextEnd)}</Text>
+              {contextPercent !== null ? <Text dimColor>{` (${contextPercent}%)`}</Text> : null}
+            </Text>
+          ) : null}
+          {p.endedAt !== null ? (
+            <Text>
+              {sep}
+              <Text dimColor>{duration(p.endedAt - p.startedAt)}</Text>
+            </Text>
+          ) : null}
+          {p.costUsd !== null ? (
+            <Text>
+              {sep}
+              <Text dimColor>{promptCost(p.costUsd)}</Text>
+            </Text>
+          ) : null}
+        </Text>
+      </Box>
+    )
+  })
+
+  // -------------------------------------------------------------------------
+  // Each task in the agent list: its tokens and estimated cost beside its words.
+
+  on('ui.render', { component: 'AgentRow' }, async ($, e, next) => {
+    const tokens = e.props.tokenCount
+    if (!tokens) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const row = await next(e)
+    const cost = e.props.cost && e.props.cost.usd > 0 ? ` · ~${usd(e.props.cost.usd)}` : ''
+
+    return (
+      <Box flexDirection="row" gap={1}>
+        {row}
+        <Text dimColor>{`${compact(tokens)} tokens${cost}`}</Text>
+      </Box>
+    )
+  })
+
+  // -------------------------------------------------------------------------
+  // The pane
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Select } = $.ui.resolve(e)
+    await read($, tickAtom)
+    const now = await $.clock.now()
+
+    const fill = await read($, fillAtom)
+    const limits = await read($, limitsAtom)
+    const current = await read($, currentAtom)
+    const last = await read($, lastAtom)
+    const totals = await read($, totalsAtom)
+    const costUsd = await read($, costAtom)
+    const cache = await read($, cacheAtom)
+    const model = await read($, modelAtom)
+    const controls = await read($, controlsAtom)
+
+    const percent = fill?.percent ?? 0
+    const compactPercent =
+      fill !== null && fill.compactAt !== null
+        ? Math.round((fill.compactAt / fill.window) * 100)
+        : null
+    const contextTone: Tone =
+      compactPercent !== null
+        ? toneOf(percent, compactPercent - 15, compactPercent - 5)
+        : toneOf(percent, 75, 90)
+    const accent: Color = contextTone ?? 'claude'
+    const limitTones = limits.map(l => toneOf(l.percentUsed, 75, 90))
+
+    const bar = (p: number, cells: number, color: Color, markerAt: number | null = null) => {
+      const parts = barParts(p, cells, markerAt)
+
+      return (
+        <Text mono>
+          <Text color={color}>{parts.filled}</Text>
+          <Text dimColor>{parts.before}</Text>
+          <Text color="warning">{parts.tick}</Text>
+          <Text dimColor>{parts.after}</Text>
+        </Text>
+      )
+    }
+
+    const heading = (text: string, aside?: string, asideColor?: Color) => (
+      <Box flexDirection="row" justifyContent="space-between" gap={2}>
+        <Text size="caption" weight="semibold" dimColor>
+          {text}
+        </Text>
+        {aside !== undefined ? (
+          <Text size="caption" tabular color={asideColor} dimColor={asideColor === undefined}>
+            {aside}
+          </Text>
+        ) : null}
+      </Box>
+    )
+
+    const row = (label: string, value: string, note?: string, valueColor?: Color) => (
+      <Box flexDirection="row" gap={1}>
+        <Text mono dimColor>
+          {label.padEnd(9)}
+        </Text>
+        <Text bold tabular color={valueColor}>
+          {value}
+        </Text>
+        {note !== undefined ? (
+          <Text dimColor tabular wrap="truncate-end">
+            {note}
+          </Text>
+        ) : null}
+      </Box>
+    )
+
+    // A glance for the desktop's minimized widget
+    if (e.props.placement === 'widget') {
+      return (
+        <Box flexDirection="column">
+          <Text tabular>
+            <Text dimColor>Context </Text>
+            <Text bold color={accent}>{`${percent}%`}</Text>
+          </Text>
+          {current !== null ? (
+            <Text tabular dimColor>
+              {`Running · ${compact(inputOf(current))} in · ${compact(current.output)} out`}
+            </Text>
+          ) : null}
+          {limits.map(l => (
+            <Text key={l.kind} tabular dimColor>
+              {`${limitLabel(l.kind)} ${l.percentUsed}%`}
+            </Text>
+          ))}
+        </Box>
+      )
+    }
+
+    const cells = Math.max(10, Math.min(40, e.props.bodyColumns - 2))
+    const prompt = current ?? last
+    const isRunning = current !== null
+
+    const promptAside =
+      prompt === null
+        ? undefined
+        : isRunning
+          ? `running · ${duration(now - prompt.startedAt)}`
+          : `${duration((prompt.endedAt ?? now) - prompt.startedAt)}${prompt.isAborted ? ' · stopped' : ''}`
+
+    const contextNow = isRunning ? (fill?.tokens ?? null) : (prompt?.contextEnd ?? null)
+    const contextDelta =
+      prompt !== null && prompt.contextStart !== null && contextNow !== null
+        ? contextNow - prompt.contextStart
+        : null
+
+    const totalIn = totals.input + totals.cached
+    const cacheLeft = cache !== null && cache.expiresAt !== null ? cache.expiresAt - now : null
+
+    const setConfig = async (key: string, value: string | boolean) => {
+      try {
+        const answer = await $.config.set({ key, value })
+        if ('deny' in answer && answer.deny) $.ui.toast(answer.deny)
+      } catch (error) {
+        $.ui.toast(`Couldn't change ${key}: ${String(error)}`)
+      }
+      await quietly(() => refreshControls($))
+      await quietly(() => refreshAll($))
+    }
+
+    const compactNow = async () => {
+      $.ui.toast('Compacting the conversation…')
+      try {
+        const answer = await $.session.compact()
+        if ('skip' in answer) $.ui.toast(answer.skip)
+      } catch (error) {
+        $.ui.toast(`Couldn't compact: ${String(error)}`)
+      }
+      await quietly(() => refreshAll($))
+    }
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box key="context" flexDirection="column">
+          {heading('CONTEXT', fill?.tokens == null ? '—' : `${percent}%`, accent)}
+          {bar(percent, cells, accent, compactPercent)}
+          <Text size="footnote" tabular wrap="wrap">
+            <Text bold>{fill?.tokens == null ? '—' : compact(fill.tokens)}</Text>
+            <Text dimColor>{` of ${fill ? compact(fill.window) : '—'}`}</Text>
+            {compactPercent !== null ? (
+              <Text dimColor>{` · compacts at ${compactPercent}%`}</Text>
+            ) : controls.autoCompact === false ? (
+              <Text color="warning">{' · auto-compact off'}</Text>
+            ) : null}
+          </Text>
+          {model !== null ? (
+            <Text size="footnote" dimColor>
+              {model}
+            </Text>
+          ) : null}
+          {fill !== null && fill.categories.length > 0 ? (
+            <Box key="breakdown" flexDirection="column" marginTop={1}>
+              {fill.categories.slice(0, 7).map(c => {
+                const share = fill.window > 0 ? (c.tokens / fill.window) * 100 : 0
+
+                return (
+                  <Box key={c.name} flexDirection="row" gap={1}>
+                    <Text mono dimColor wrap="truncate-end">
+                      {c.name.slice(0, 14).padEnd(14)}
+                    </Text>
+                    <Text mono tabular dimColor={c.isFree}>
+                      {compact(c.tokens).padStart(6)}
+                    </Text>
+                    {c.isFree ? null : bar(share, Math.max(4, cells - 23), 'subtle')}
+                  </Box>
+                )
+              })}
+            </Box>
+          ) : null}
+        </Box>
+
+        <Box key="prompt" flexDirection="column">
+          {heading(
+            isRunning ? 'THIS PROMPT' : 'LAST PROMPT',
+            promptAside,
+            isRunning ? 'claude' : undefined,
+          )}
+          {prompt === null ? (
+            <Text dimColor italic>
+              Shows once you send a prompt
+            </Text>
+          ) : (
+            <Box flexDirection="column">
+              {row(
+                'In',
+                compact(inputOf(prompt)),
+                inputOf(prompt) > 0
+                  ? `${compact(prompt.cached)} cached (${Math.round((prompt.cached / inputOf(prompt)) * 100)}%)`
+                  : undefined,
+              )}
+              {row('Out', compact(prompt.output), undefined, 'claude')}
+              {row('Requests', String(prompt.requests))}
+              {contextDelta !== null
+                ? row('Context', `${contextDelta >= 0 ? '+' : ''}${compact(contextDelta)}`)
+                : null}
+              {prompt.costUsd !== null ? row('Cost', promptCost(prompt.costUsd)) : null}
+            </Box>
+          )}
+        </Box>
+
+        <Box key="session" flexDirection="column">
+          {heading('SESSION', totals.prompts > 0 ? `${totals.prompts} prompts` : undefined)}
+          {row('Tokens', `${compact(totalIn)} in · ${compact(totals.output)} out`)}
+          {costUsd !== null ? row('Cost', `~${usd(costUsd)}`, 'API-price estimate') : null}
+          {cache !== null
+            ? row(
+                'Cache',
+                cache.isWarm ? 'warm' : 'cold',
+                cache.isWarm && cacheLeft !== null && cacheLeft > 0
+                  ? `expires in ${duration(cacheLeft)} · ${cache.ttl} TTL`
+                  : `${cache.ttl} TTL`,
+                cache.isWarm ? 'success' : 'warning',
+              )
+            : null}
+        </Box>
+
+        {limits.length > 0 ? (
+          <Box key="limits" flexDirection="column">
+            {heading('PLAN LIMITS')}
+            {limits.map((l, i) => {
+              const tone = limitTones[i]
+              const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
+
+              return (
+                <Box key={l.kind} flexDirection="column">
+                  <Box flexDirection="row" gap={1}>
+                    <Text mono dimColor>
+                      {limitLabel(l.kind).padEnd(7)}
+                    </Text>
+                    {bar(l.percentUsed, Math.max(6, cells - 14), tone ?? 'suggestion')}
+                    <Text bold tabular color={tone}>{`${l.percentUsed}%`}</Text>
+                  </Box>
+                  {Number.isFinite(resetsIn) && resetsIn > 0 ? (
+                    <Text size="footnote" dimColor>
+                      {`        resets in ${duration(resetsIn)}`}
+                    </Text>
+                  ) : null}
+                </Box>
+              )
+            })}
+          </Box>
+        ) : null}
+
+        <Box key="controls" flexDirection="column" gap={1}>
+          {heading('AUTO-COMPACT')}
+          {controls.autoCompact !== null ? (
+            <Box flexDirection="row" gap={1}>
+              <Button
+                key="auto-on"
+                label={controls.autoCompact ? '● On' : 'On'}
+                variant={controls.autoCompact ? 'primary' : 'secondary'}
+                onPress={() => setConfig('autoCompact', true)}
+              />
+              <Button
+                key="auto-off"
+                label={controls.autoCompact ? 'Off' : '● Off'}
+                variant={controls.autoCompact ? 'secondary' : 'primary'}
+                onPress={() => setConfig('autoCompact', false)}
+              />
+            </Box>
+          ) : (
+            <Text dimColor>Auto-compact isn't in this session's settings.</Text>
+          )}
+          {controls.window !== null && controls.windowOptions.length > 0 ? (
+            controls.isWindowLocked ? (
+              row('Window', windowLabel(controls.window), 'locked by your settings')
+            ) : (
+              <Select
+                key="window"
+                label="Compact window"
+                value={controls.window}
+                options={controls.windowOptions.map(o => ({ value: o, label: windowLabel(o) }))}
+                onSelect={value => setConfig('autoCompactWindow', value)}
+              />
+            )
+          ) : null}
+          <Button
+            key="compact-now"
+            label={isRunning ? 'Compact now (after this prompt)' : 'Compact now'}
+            dimColor={isRunning}
+            onPress={() => (isRunning ? $.ui.toast('Wait for the prompt to finish') : compactNow())}
+          />
+        </Box>
+      </Box>
+    )
+  })
+}

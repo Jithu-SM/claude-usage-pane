@@ -1,0 +1,77 @@
+# Usage pane (Claude Code mod)
+
+A Claude Code mod, `usage-band`, that adds a **Usage** pane beside the chat:
+
+- **Context:** fill bar with a tick where auto-compact fires, the model, and a breakdown by category (messages, tools, MCP, system prompt…).
+- **This prompt / Last prompt:** live input, cached and output tokens, request count and context growth while a prompt runs; the last prompt's figures once it ends.
+- **Session:** total tokens, an API-price cost estimate, and prompt-cache status.
+- **Plan limits:** 5-hour and weekly usage with reset times.
+- **Auto-compact:** turn it on or off, choose the compaction window, or compact now.
+
+Each prompt also gets a dim line under its reply in the transcript, for example:
+
+```text
+↳ 628k in · 99% cached · 2.6k out · 2 requests · context +8.2k → 88.2k (22%) · 42s · ~$0.08
+```
+
+The line shows input tokens, the share served from the prompt cache, output tokens, model requests, how much the context grew, the time taken and the prompt's share of the cost estimate. It counts the main conversation only; subagent tokens appear on their task rows. The line is drawn only and never sent to the model. It isn't saved in the transcript file, so a resumed session doesn't show it for earlier prompts.
+
+Each task in the app's task list also shows its tokens and estimated cost.
+
+## Opening the pane
+
+It opens when a session starts. To open it again (or close it):
+
+- Click the **Usage** chip beside the message box. It also shows your context %.
+- Right-click in the conversation and choose **Open Usage pane**.
+- Send `/usage-pane`.
+
+Mods can't add buttons to the app's top bar, so the chip is the closest one-click spot.
+
+## Install
+
+You need a Claude Code version that supports mods (hooks modules). The chip beside the message box, the right-click row and the task-list token counts appear only in the Claude desktop app's Code tab. The pane and the transcript lines appear in the terminal too.
+
+At the prompt of a Claude Code terminal session:
+
+```text
+/plugin install usage-band --marketplace Jithu-SM/claude-usage-pane
+```
+
+Or from a shell:
+
+```bash
+claude plugin install usage-band --marketplace Jithu-SM/claude-usage-pane
+```
+
+In the desktop app, `/plugin` doesn't run. Instead:
+
+1. Click **+** next to the prompt box, then **Plugins**.
+2. Choose **Add marketplace** and enter `Jithu-SM/claude-usage-pane`.
+3. Choose **Add plugin**.
+
+Installed at user scope, it loads in every new session.
+
+To turn it off, or remove it:
+
+```bash
+claude plugin disable usage-band@local-mods
+```
+
+```bash
+claude plugin uninstall usage-band@local-mods
+```
+
+## Develop
+
+Install it from a local clone instead, and Claude Code reads it straight from `usage-band/`. After an edit, run `/reload-plugins` in a session or start a new one.
+
+```bash
+claude plugin validate usage-band
+```
+
+```bash
+claude plugin test usage-band
+```
+
+If `claude` on your PATH is older than the desktop app's engine, tests for the chip beside the message box fail there. Run them with the app's bundled `claude` instead (under `~/Library/Application Support/Claude/claude-code/<version>/`).

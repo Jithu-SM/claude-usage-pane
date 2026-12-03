@@ -1,0 +1,382 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
+
+const SURFACES = ['terminal', 'desktop'] as const
+
+function paneProps(placement: 'dock' | 'widget' = 'dock') {
+  return {
+    title: 'Usage',
+    isFocused: false,
+    bodyColumns: 44,
+    placement,
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  } as const
+}
+
+function usage(tokens: number, costUsd = 3.2): SessionUsage {
+  return {
+    startedAt: 0,
+    context: {
+      tokens,
+      window: 400_000,
+      percent: Math.round((tokens / 400_000) * 100),
+      breakdown: {
+        isAutoCompactEnabled: true,
+        autoCompactThreshold: 368_000,
+        categories: [
+          { id: 'messages', name: 'Messages', tokens: 27_394, isDeferred: false },
+          { id: 'system_tools', name: 'System tools', tokens: 21_164, isDeferred: false },
+          { id: 'free_space', name: 'Free space', tokens: 280_000, isDeferred: false },
+          { id: 'autocompact_buffer', name: 'Autocompact buffer', tokens: 32_000, isDeferred: false },
+          { id: 'mcp_tools_deferred', name: 'MCP tools (deferred)', tokens: 9_000, isDeferred: true },
+        ],
+      } as unknown as SessionContextBreakdown,
+    },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 5, resetsAt: new Date(Date.now() + 3 * 3_600_000).toISOString() },
+      { kind: 'seven_day', percentUsed: 31 },
+    ],
+    cost: { usd: costUsd },
+    promptCache: { isWarm: true, ttl: '1h', expiresAt: Date.now() + 240_000 },
+  }
+}
+
+const CONFIG = [
+  { key: 'autoCompact', label: 'Auto-compact', kind: 'boolean', value: true, isLocked: false },
+  {
+    key: 'autoCompactWindow',
+    label: 'Auto-compact window',
+    kind: 'enum',
+    value: 'auto',
+    options: ['auto', '200000', '400000'],
+    isLocked: false,
+  },
+] as unknown as ConfigRow[]
+
+const STEP_USAGE: TurnUsage = {
+  input_tokens: 1_200,
+  cache_creation_input_tokens: 3_000,
+  cache_read_input_tokens: 310_000,
+  output_tokens: 1_300,
+  model: 'claude-opus-5-5',
+}
+
+/** Stand in for the engine beneath the plugin; returns what config.set was asked. */
+function engine(
+  on: On,
+  tokens: () => number,
+  cost: () => number = () => 3.2,
+): {
+  sets: [string, unknown][]
+  panes: { opens: number; closes: number; isOpen: boolean }
+  places: string[]
+} {
+  const sets: [string, unknown][] = []
+  const panes = { opens: 0, closes: 0, isOpen: false }
+  const places: string[] = []
+  mock.clock(on, { now: Date.now() })
+  on('session.usage', () => ({ value: usage(tokens(), cost()) }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('config.list', () => ({ value: CONFIG }))
+  on('config.set', (_, e) => {
+    sets.push([e.key, e.value])
+
+    return { value: e.value }
+  })
+  on('command.register', () => ({ value: { isRegistered: true } }) as never)
+  on('ui.open', () => {
+    panes.opens += 1
+    panes.isOpen = true
+
+    return { value: { isPlaced: true } } as never
+  })
+  on('ui.close', (_, e) => {
+    panes.closes += 1
+    panes.isOpen = false
+
+    return { value: e.id } as never
+  })
+  on('ui.place', (_, e) => {
+    places.push(e.id)
+
+    return { value: { isPlaced: true, requestId: `placed:${e.id}` } } as never
+  })
+  on('ui.panes', () => ({
+    value: panes.isOpen
+      ? [{ id: 'usage', title: 'Usage', isShown: true, isFocused: false, isPlaced: true }]
+      : [],
+  }) as never)
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_, e) {
+    return {
+      turnId: e.turnId,
+      index: e.index,
+      answer: '',
+      toolUses: [],
+      stopReason: 'end_turn',
+      usage: STEP_USAGE,
+    } as never
+  })
+  on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
+
+  return { sets, panes, places }
+}
+
+async function step($: Engine, turnId: string, index: number) {
+  const stream = $.turn.step({ turnId, index, model: 'claude-opus-5-5', messageCount: 3 } as never)
+  for await (const _ of stream) {
+    // drain
+  }
+
+  return stream.result
+}
+
+for (const surface of SURFACES) {
+  test(`${surface}: the pane shows context, its breakdown and the session`, async ($, on) => {
+    engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    const context = (await ui.find({ key: 'context' }))?.text ?? ''
+    expect(context).toContain('22%')
+    expect(context).toContain('88.2k of 400k')
+    expect(context).toContain('compacts at 92%')
+    expect(context).toContain('Messages')
+    expect(context).toContain('Free space')
+    expect(context).not.toContain('Autocompact buffer')
+    expect(context).not.toContain('deferred')
+
+    expect((await ui.find({ key: 'prompt' }))?.text).toContain('Shows once you send a prompt')
+    const session = (await ui.find({ key: 'session' }))?.text ?? ''
+    expect(session).toContain('~$3.20')
+    expect(session).toContain('warm')
+    const limits = (await ui.find({ key: 'limits' }))?.text ?? ''
+    expect(limits).toContain('5-hour')
+    expect(limits).toContain('31%')
+    expect(limits).toContain('resets in')
+    await ui.unmount()
+  })
+
+  test(`${surface}: a running prompt counts live, then becomes the last prompt`, async ($, on) => {
+    let tokens = 80_000
+    engine(on, () => tokens)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await step($, 't1', 0)
+    await step($, 't1', 1)
+
+    const mount = () =>
+      $.ui.mount({
+        plugin: 'usage-band',
+        surface,
+        component: 'Pane',
+        requestId: 'usage',
+        props: paneProps(),
+      } as never)
+
+    let ui = await mount()
+    let prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
+    expect(prompt).toContain('THIS PROMPT')
+    expect(prompt).toContain('running')
+    expect(prompt).toContain('628k') // 2 × 314.2k in
+    expect(prompt).toContain('2.6k') // 2 × 1.3k out
+    await ui.unmount()
+
+    tokens = 88_223
+    await $.turn.complete({
+      answer: 'done',
+      durationMs: 1000,
+      isAborted: false,
+      turnId: 't1',
+      reason: 'answer',
+      usage: STEP_USAGE,
+    })
+
+    ui = await mount()
+    prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
+    expect(prompt).toContain('LAST PROMPT')
+    expect(prompt).toContain('+8.2k')
+    expect((await ui.find({ key: 'session' }))?.text).toContain('1 prompts')
+    await ui.unmount()
+  })
+
+  test(`${surface}: each prompt gets a usage line in the transcript`, async ($, on) => {
+    let tokens = 80_000
+    let cost = 3.2
+    const { places } = engine(on, () => tokens, () => cost)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await step($, 't1', 0)
+    await step($, 't1', 1)
+    tokens = 88_223
+    cost = 3.28
+    await $.turn.complete({
+      answer: 'done',
+      durationMs: 1000,
+      isAborted: false,
+      turnId: 't1',
+      reason: 'answer',
+      usage: STEP_USAGE,
+    })
+    expect(places).toEqual(['p-t1'])
+
+    const row = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Placed',
+      props: { id: 'p-t1', plugin: 'usage-band' },
+    } as never)
+    const line = (await row.find({ key: 'prompt-usage-p-t1' }))?.text ?? ''
+    expect(line).toContain('628k in')
+    expect(line).toContain('99% cached')
+    expect(line).toContain('2.6k out')
+    expect(line).toContain('2 requests')
+    expect(line).toContain('context +8.2k → 88.2k (22%)')
+    expect(line).toContain('~$0.08')
+    await row.unmount()
+
+    // The pane's last prompt shows the same cost.
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    expect((await ui.find({ key: 'prompt' }))?.text).toContain('~$0.08')
+    await ui.unmount()
+
+    // Another plugin's placed row is left alone.
+    const other = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Placed',
+      props: { id: 'p-t1', plugin: 'someone-else' },
+    } as never)
+    expect(JSON.stringify(await other.drawn())).not.toContain('628k')
+    await other.unmount()
+  })
+
+  test(`${surface}: the controls change auto-compact and its window`, async ($, on) => {
+    const { sets } = engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    await ui.press({ key: 'auto-off' })
+    await ui.select({ key: 'window', value: '200000' } as never)
+
+    expect(sets).toContainEqual(['autoCompact', false])
+    expect(sets).toContainEqual(['autoCompactWindow', '200000'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: the minimized widget is a glance`, async ($, on) => {
+    engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps('widget'),
+    } as never)
+    const drawn = JSON.stringify(await ui.drawn())
+    expect(drawn).toContain('22%')
+    expect(drawn).not.toContain('AUTO-COMPACT')
+    await ui.unmount()
+  })
+}
+
+test('desktop: a task row in the agent list shows its tokens and cost', async ($, on) => {
+  engine(on, () => 88_223)
+
+  const ui = await $.ui.mount({
+    plugin: 'usage-band',
+    surface: 'desktop',
+    component: 'AgentRow',
+    props: {
+      id: 'agent-1',
+      description: 'Explore the codebase',
+      type: 'Explore',
+      status: 'running',
+      kind: 'local_agent',
+      taskStatus: 'running',
+      tokenCount: 45_200,
+      tokenSamples: [45_200],
+      cost: { usd: 0.12 },
+      hasRow: true,
+      isHidden: false,
+      rowIds: ['agent-1'],
+    },
+  } as never)
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('45.2k tokens · ~$0.12')
+  await ui.unmount()
+})
+
+test('desktop: the chip beside the message box toggles the pane', async ($, on) => {
+  const { panes } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const opensAtStart = panes.opens
+
+  const ui = await $.ui.mount({
+    plugin: 'usage-band',
+    surface: 'desktop',
+    component: 'BesidePrompt',
+    props: { maxColumns: 30, floatRows: 0, floatColumns: 0, isWorking: false, view: {} },
+  })
+  const chip = JSON.stringify(await ui.drawn({ in: 'usage-chip' }))
+  expect(chip).toContain('Usage')
+  expect(chip).toContain('22%')
+
+  // A click in the chip: down then up with the left button.
+  panes.isOpen = false
+  await ui.pointer({ type: 'down', x: 2, y: 0, button: 'left' })
+  await ui.pointer({ type: 'up', x: 2, y: 0, button: 'left' })
+  expect(panes.opens).toBe(opensAtStart + 1)
+
+  await ui.pointer({ type: 'down', x: 2, y: 0, button: 'left' })
+  await ui.pointer({ type: 'up', x: 2, y: 0, button: 'left' })
+  expect(panes.closes).toBe(1)
+  await ui.unmount()
+})
+
+test('desktop: the right-click menu has an Open Usage pane row', async ($, on) => {
+  const { panes } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const opensBefore = panes.opens
+
+  const ui = await $.ui.mount({
+    plugin: 'usage-band',
+    surface: 'desktop',
+    component: 'ContextMenu',
+    props: {},
+  } as never)
+  // The pane opened at session start, so the row offers to close it.
+  const row = await ui.find({ key: 'usage-pane' })
+  expect(row?.text).toContain('Close Usage pane')
+  expect(row?.text).toContain('Context 22%')
+  panes.isOpen = false
+  await ui.press({ key: 'usage-pane' })
+  expect(panes.opens).toBe(opensBefore + 1)
+  await ui.unmount()
+})

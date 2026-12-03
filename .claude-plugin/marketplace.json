@@ -1,0 +1,15 @@
+{
+  "name": "local-mods",
+  "owner": {
+    "name": "Jithu S"
+  },
+  "metadata": {
+    "description": "A Claude Code mod that shows context, per-prompt tokens, plan limits and auto-compact controls"
+  },
+  "plugins": [
+    {
+      "name": "usage-band",
+      "source": "./usage-band"
+    }
+  ]
+}
