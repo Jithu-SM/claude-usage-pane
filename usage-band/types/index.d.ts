@@ -104,7 +104,20 @@ export type BgTask = {
   endedAt: number | null
   /** When a monitor stops by itself; null when it doesn't. */
   expiresAt: number | null
+  /** A shell's output file, and its size in bytes when last checked. */
+  outputPath: string | null
+  outputBytes: number | null
+  /** Notices it sent into the conversation, and their length in characters. */
+  notices: number
+  noticeChars: number
+  /** Tokens a workflow's own agents used (input, cache and output). */
+  agentTokens: number
+  /** The replies Claude wrote to handle its notices. */
+  handled: Handled
 }
+
+/** What the replies to a task's notices used: its share when one reply handled several. */
+export type Handled = { replies: number; input: number; output: number; costUsd: number }
 
 /** A scheduled wake-up of this session (CronCreate, ScheduleWakeup, /loop). */
 export type Wakeup = {

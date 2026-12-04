@@ -110,7 +110,17 @@ function engine(
   on('classic.Stop', () => ({}) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
   on('tool.call', { tool: 'Bash' }, () => ({
-    result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b2' },
+    result: {
+      stdout: '',
+      stderr: '',
+      interrupted: false,
+      backgroundTaskId: 'b2',
+      backgroundOutputPath: '/tmp/b2.output',
+    },
+  }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: 12_400, mtimeMs: 0, isLink: false } }) as never)
+  on('tool.call', { tool: 'Workflow' }, () => ({
+    result: { status: 'async_launched', taskId: 'w1', workflowName: 'review-changes' },
   }) as never)
   on('tool.call', { tool: 'Monitor' }, () => ({ result: { taskId: 'm1', timeoutMs: 600_000 } }) as never)
   on('tool.call', { tool: 'TaskStop' }, (_, e) => ({
@@ -407,6 +417,62 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
+  test(`${surface}: background tasks show the tokens they cost`, async ($, on) => {
+    let cost = 3.2
+    engine(on, () => 88_223, () => cost)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const call = (tool: string, input: object) =>
+      $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
+    const mount = () =>
+      $.ui.mount({
+        plugin: 'usage-band',
+        surface,
+        component: 'Pane',
+        requestId: 'usage',
+        props: paneProps(),
+      } as never)
+
+    // A workflow's agents run in loops no agent list names.
+    await call('Workflow', { name: 'review-changes', description: 'Review the diff' })
+    const stream = $.turn.step({
+      turnId: 'wt',
+      index: 0,
+      model: 'claude-sonnet-5-5',
+      messageCount: 3,
+      agentId: 'wf-agent-1',
+    } as never)
+    for await (const _ of stream) {
+      // drain
+    }
+
+    // A shell writes 12.4 KB of output, finishes, and Claude replies to its notice.
+    await call('Bash', { command: 'npm test', description: 'Run tests', run_in_background: true })
+    const notice =
+      '<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n<summary>Background command "npm test" completed</summary>\n</task-notification>'
+    await $.prompt.submit({ text: notice, wait: false, origin: { kind: 'task-notification' } } as never)
+    await $.turn.start({ text: notice, turnId: 'h1' })
+    await step($, 'h1', 0)
+    cost = 3.25
+    await $.turn.complete({
+      answer: 'Tests passed.',
+      durationMs: 4000,
+      isAborted: false,
+      turnId: 'h1',
+      reason: 'answer',
+      usage: STEP_USAGE,
+    })
+
+    const ui = await mount()
+    const section = (await ui.find({ key: 'background' }))?.text ?? ''
+    expect(section).toContain('review-changes')
+    expect(section).toContain('agents used 316k tokens')
+    expect(section).toContain('Run tests')
+    expect(section).toContain('output ≈3.1k tokens')
+    expect(section).toContain('reply 314k in / 1.3k out')
+    expect(section).toContain('~$0.05')
+    await ui.unmount()
+  })
+
   test(`${surface}: the controls change auto-compact and its window`, async ($, on) => {
     const { sets } = engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
@@ -500,6 +566,37 @@ test('desktop: a finished subagent\'s notification shows what it used', async ($
   } as never)
   expect(JSON.stringify(await plain.drawn())).not.toContain('tokens')
   await plain.unmount()
+})
+
+test('desktop: a finished shell\'s notification shows what it cost', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.tool.call({
+    tool: 'Bash',
+    command: 'npm test',
+    description: 'Run tests',
+    run_in_background: true,
+    tool_use_id: 'toolu_b',
+  } as never)
+  await $.prompt.submit({
+    text: '<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n</task-notification>',
+    wait: false,
+    origin: { kind: 'task-notification' },
+  } as never)
+
+  const ui = await $.ui.mount({
+    plugin: 'usage-band',
+    surface: 'desktop',
+    component: 'UserMessage',
+    props: {
+      text: 'Background command "npm test" completed',
+      origin: { kind: 'task-notification' },
+      isExpanded: false,
+      task: { id: 'b2', status: 'completed' },
+    },
+  } as never)
+  expect((await ui.find({ key: 'task-usage-b2' }))?.text).toContain('Shell · output ≈3.1k tokens')
+  await ui.unmount()
 })
 
 test('desktop: the chip beside the message box toggles the pane', async ($, on) => {

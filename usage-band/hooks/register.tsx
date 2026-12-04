@@ -17,6 +17,7 @@ import type {
   Category,
   Controls,
   Fill,
+  Handled,
   Limit,
   PromptRow,
   PromptUsage,
@@ -67,7 +68,7 @@ const agentsAtom = atom({ plugin: 'usage-band', key: 'agents' } as const, [], { 
 const backgroundAtom = atom(
   { plugin: 'usage-band', key: 'background' } as const,
   { tasks: [], wakeups: [] },
-  { shape: 'background-2' },
+  { shape: 'background-3' },
 )
 const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
 
@@ -289,11 +290,44 @@ function msOf(time: number): number {
   return time < 1e12 ? time * 1000 : time
 }
 
-async function trackTask($: EngineInterface, task: BgTask): Promise<void> {
-  await update($, backgroundAtom, b => ({
-    ...b,
-    tasks: [task, ...b.tasks.filter(t => t.id !== task.id)].slice(0, TASKS_KEPT),
-  }))
+type TaskUsageKey = 'outputPath' | 'outputBytes' | 'notices' | 'noticeChars' | 'agentTokens' | 'handled'
+/** A task as a tool call or the end-of-reply list first describes it: no usage yet. */
+type NewTask = Omit<BgTask, TaskUsageKey> & { outputPath?: string | null }
+
+const NO_HANDLING: Handled = { replies: 0, input: 0, output: 0, costUsd: 0 }
+
+function taskOf(task: NewTask): BgTask {
+  return {
+    outputBytes: null,
+    notices: 0,
+    noticeChars: 0,
+    agentTokens: 0,
+    handled: NO_HANDLING,
+    ...task,
+    outputPath: task.outputPath ?? null,
+  }
+}
+
+async function trackTask($: EngineInterface, task: NewTask): Promise<void> {
+  await update($, backgroundAtom, b => {
+    const old = b.tasks.find(t => t.id === task.id)
+    const fresh = old !== undefined ? { ...old, ...task, outputPath: task.outputPath ?? old.outputPath } : taskOf(task)
+
+    return { ...b, tasks: [fresh, ...b.tasks.filter(t => t.id !== task.id)].slice(0, TASKS_KEPT) }
+  })
+}
+
+async function patchTask($: EngineInterface, id: string, change: (task: BgTask) => BgTask): Promise<void> {
+  await update($, backgroundAtom, b =>
+    b.tasks.some(t => t.id === id) ? { ...b, tasks: b.tasks.map(t => (t.id === id ? change(t) : t)) } : b,
+  )
+}
+
+/** Reads a shell's output size; the file grows while the shell runs. */
+async function refreshOutput($: EngineInterface, task: BgTask): Promise<void> {
+  if (task.outputPath === null) return
+  const { size } = await $.fs.stat(task.outputPath)
+  if (size !== task.outputBytes) await patchTask($, task.id, t => ({ ...t, outputBytes: size }))
 }
 
 /** Marks a running task ended; a task already ended, or unknown, is left alone. */
@@ -307,6 +341,8 @@ async function endTask($: EngineInterface, id: string, status: string): Promise<
         }
       : b,
   )
+  const task = (await read($, backgroundAtom)).tasks.find(t => t.id === id)
+  if (task !== undefined) await quietly(() => refreshOutput($, task))
 }
 
 async function trackWakeup($: EngineInterface, wakeup: Wakeup): Promise<void> {
@@ -336,12 +372,34 @@ async function tidyBackground($: EngineInterface, now: number): Promise<void> {
   })
 }
 
-/** The task id and how it ended, from a task notification's text; null when it hasn't ended. */
-function noticeOf(text: string): { id: string; status: string } | null {
-  const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(text)?.[1]
-  const status = /<status>\s*([^<]+?)\s*<\/status>/.exec(text)?.[1]?.toLowerCase()
+type Notice = { id: string; ended: string | null; chars: number }
 
-  return id !== undefined && status !== undefined && ENDED.has(status) ? { id, status } : null
+/** Each task notice in a prompt's text: its task id, how it ended (null while it runs on), and its length. */
+function noticesIn(text: string): Notice[] {
+  const blocks = text.match(/<task-notification>[\s\S]*?<\/task-notification>/g) ?? [text]
+
+  return blocks.flatMap(block => {
+    const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(block)?.[1]
+    if (id === undefined) return []
+    const status = /<status>\s*([^<]+?)\s*<\/status>/.exec(block)?.[1]?.toLowerCase()
+
+    return [{ id, ended: status !== undefined && ENDED.has(status) ? status : null, chars: block.length }]
+  })
+}
+
+/** What a background task used, as short phrases; empty before it has used anything. */
+function taskUsage(t: BgTask): string[] {
+  const h = t.handled
+
+  return [
+    t.agentTokens > 0 ? `agents used ${compact(t.agentTokens)} tokens` : '',
+    t.outputBytes !== null && t.outputBytes > 0 ? `output ≈${compact(Math.round(t.outputBytes / 4))} tokens` : '',
+    t.notices > 1 ? `${t.notices} notices ≈${compact(Math.round(t.noticeChars / 4))}` : '',
+    h.replies > 0
+      ? `${h.replies === 1 ? 'reply' : `${h.replies} replies`} ${compact(h.input)} in / ${compact(h.output)} out`
+      : '',
+    h.costUsd > 0 ? promptCost(h.costUsd) : '',
+  ].filter(part => part !== '')
 }
 
 /** "in 4m", "every weekday at 9:00 · next in 2h", or the schedule as written. */
@@ -373,7 +431,32 @@ const TASK_LABELS: Record<string, string> = {
 
 // ---------------------------------------------------------------------------
 
+/** Agent loops $.agent.list() names (subagents), and ones it doesn't (a workflow's). */
+const listedAgents = new Set<string>()
+const unlistedAgents = new Set<string>()
+
+async function isListedAgent($: EngineInterface, id: string): Promise<boolean> {
+  if (listedAgents.has(id)) return true
+  if (unlistedAgents.has(id)) return false
+  for (const agent of await $.agent.list()) listedAgents.add(agent.id)
+  if (listedAgents.has(id)) return true
+  unlistedAgents.add(id)
+
+  return false
+}
+
+/** A step of an agent loop no list names, while a workflow runs: that workflow's agents. */
+async function addWorkflowTokens($: EngineInterface, agentId: string, usage: TurnUsage): Promise<void> {
+  const workflow = (await read($, backgroundAtom)).tasks.find(t => t.type === 'workflow' && isTaskRunning(t))
+  if (workflow === undefined || (await isListedAgent($, agentId))) return
+  const tokens =
+    usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens + usage.output_tokens
+  await patchTask($, workflow.id, t => ({ ...t, agentTokens: t.agentTokens + tokens }))
+}
+
 export const register: Register = on => {
+  /** The main-loop reply that is handling task notices, and whose. */
+  let handling: { turnId: string; ids: string[] } | null = null
   on('session.start', async ($, e, next) => {
     const result = await next(e)
 
@@ -403,6 +486,9 @@ export const register: Register = on => {
         const background = await read($, backgroundAtom)
         if (background.tasks.some(isTaskRunning) || background.wakeups.length > 0) {
           await tidyBackground($, now)
+        }
+        for (const task of background.tasks.filter(t => isTaskRunning(t) && t.outputPath !== null)) {
+          await quietly(() => refreshOutput($, task))
         }
       })().catch(() => undefined)
     })
@@ -504,6 +590,12 @@ export const register: Register = on => {
     const prompt = emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart)
     await update($, currentAtom, () => prompt)
 
+    const notices = noticesIn(e.text)
+    handling = notices.length > 0 ? { turnId: e.turnId, ids: [...new Set(notices.map(n => n.id))] } : null
+    for (const notice of notices) {
+      if (notice.ended !== null) await quietly(() => endTask($, notice.id, notice.ended ?? 'completed'))
+    }
+
     return next(e)
   })
 
@@ -517,6 +609,10 @@ export const register: Register = on => {
           ? addUsage({ ...p, requests: p.requests + 1 }, usage)
           : p,
       )
+    } else if (e.agentId !== undefined && response.usage) {
+      const agentId = e.agentId
+      const usage = response.usage
+      await quietly(() => addWorkflowTokens($, agentId, usage))
     }
 
     return response
@@ -555,6 +651,21 @@ export const register: Register = on => {
         costUsd,
       }
       await update($, lastAtom, () => done)
+      if (handling !== null && handling.turnId === done.turnId) {
+        const share = 1 / handling.ids.length
+        for (const id of handling.ids) {
+          await patchTask($, id, t => ({
+            ...t,
+            handled: {
+              replies: t.handled.replies + 1,
+              input: t.handled.input + Math.round(inputOf(done) * share),
+              output: t.handled.output + Math.round(done.output * share),
+              costUsd: t.handled.costUsd + (done.costUsd ?? 0) * share,
+            },
+          }))
+        }
+        handling = null
+      }
       await update($, totalsAtom, t => ({
         prompts: t.prompts + 1,
         input: t.input + done.input + done.cacheWrite,
@@ -589,7 +700,7 @@ export const register: Register = on => {
         const known = new Set(b.tasks.map(t => t.id))
         const added: BgTask[] = inFlight
           .filter(t => !known.has(t.id))
-          .map(t => ({
+          .map(t => taskOf({
             id: t.id,
             type: t.type,
             status: 'running',
@@ -624,7 +735,8 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const result = await next(e)
-    const id = (result.result as ToolOut<'Bash'>)?.backgroundTaskId
+    const out = result.result as ToolOut<'Bash'>
+    const id = out?.backgroundTaskId
     if (id !== undefined) {
       await quietly(async () =>
         trackTask($, {
@@ -637,6 +749,7 @@ export const register: Register = on => {
           startedAt: await $.clock.now(),
           endedAt: null,
           expiresAt: null,
+          outputPath: out?.backgroundOutputPath ?? null,
         }),
       )
     }
@@ -753,8 +866,15 @@ export const register: Register = on => {
   // A task's "finished" notice ends it; a fired wake-up is dropped.
   on('prompt.submit', async ($, e, next) => {
     if (e.origin.kind === 'task-notification') {
-      const notice = noticeOf(e.text)
-      if (notice !== null) await quietly(() => endTask($, notice.id, notice.status))
+      for (const notice of noticesIn(e.text)) {
+        await quietly(() =>
+          patchTask($, notice.id, t => ({ ...t, notices: t.notices + 1, noticeChars: t.noticeChars + notice.chars })),
+        )
+        if (notice.ended !== null) {
+          const ended = notice.ended
+          await quietly(() => endTask($, notice.id, ended))
+        }
+      }
     } else if (e.origin.kind === 'scheduled-trigger') {
       await quietly(async () => {
         const now = await $.clock.now()
@@ -871,18 +991,25 @@ export const register: Register = on => {
     const ended = e.props.task?.status?.toLowerCase()
     if (ended !== undefined && ENDED.has(ended)) void quietly(() => endTask($, id, ended))
     const agent = (await read($, agentsAtom)).find(a => a.id === id)
-    if (agent === undefined || agent.tokens === 0) return next(e)
+    const task = (await read($, backgroundAtom)).tasks.find(t => t.id === id)
+    let line: string | null = null
+    if (agent !== undefined && agent.tokens > 0) {
+      const cost = agent.costUsd !== null && agent.costUsd > 0 ? ` · ${promptCost(agent.costUsd)}` : ''
+      line = `${agent.type} · ${compact(agent.tokens)} tokens${cost}`
+    } else if (task !== undefined && taskUsage(task).length > 0) {
+      line = [TASK_LABELS[task.type] ?? task.type, ...taskUsage(task)].join(' · ')
+    }
+    if (line === null) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
     const row = await next(e)
-    const cost = agent.costUsd !== null && agent.costUsd > 0 ? ` · ${promptCost(agent.costUsd)}` : ''
 
     return (
       <Box flexDirection="column">
         {row}
-        <Box key={`task-usage-${agent.id}`} paddingLeft={2}>
-          <Text size="footnote" tabular dimColor wrap="truncate-end">
-            {`↳ ${agent.type} · ${compact(agent.tokens)} tokens${cost}`}
+        <Box key={`task-usage-${id}`} paddingLeft={2}>
+          <Text size="footnote" tabular dimColor wrap="wrap">
+            {`↳ ${line}`}
           </Text>
         </Box>
       </Box>
@@ -1130,16 +1257,25 @@ export const register: Register = on => {
               ? ['running', took]
               : [t.status === 'completed' ? '' : t.status, took]
 
+            const used = taskUsage(t)
+
             return (
-              <Box key={`task-${t.id}`} flexDirection="row" justifyContent="space-between" gap={1}>
-                <Text wrap="truncate-end">
-                  <Text color={status.color} dimColor={status.color === undefined}>{`${status.mark} `}</Text>
-                  <Text dimColor>{`${TASK_LABELS[t.type] ?? t.type} `}</Text>
-                  <Text dimColor={!live}>{what}</Text>
-                </Text>
-                <Text size="footnote" tabular dimColor>
-                  {state.filter(part => part !== '').join(' · ')}
-                </Text>
+              <Box key={`task-${t.id}`} flexDirection="column">
+                <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <Text wrap="truncate-end">
+                    <Text color={status.color} dimColor={status.color === undefined}>{`${status.mark} `}</Text>
+                    <Text dimColor>{`${TASK_LABELS[t.type] ?? t.type} `}</Text>
+                    <Text dimColor={!live}>{what}</Text>
+                  </Text>
+                  <Text size="footnote" tabular dimColor>
+                    {state.filter(part => part !== '').join(' · ')}
+                  </Text>
+                </Box>
+                {used.length > 0 ? (
+                  <Text size="footnote" tabular dimColor wrap="wrap">
+                    {`  ${used.join(' · ')}`}
+                  </Text>
+                ) : null}
               </Box>
             )
           })}

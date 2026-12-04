@@ -5,6 +5,13 @@ A Claude Code mod, `usage-band`, that adds a **Usage** pane beside the chat:
 - **Context:** fill bar with a tick where auto-compact fires, the model, and a breakdown by category (messages, tools, MCP, system prompt…).
 - **This prompt / Last prompt:** live input, cached and output tokens, request count and context growth while a prompt runs; the last prompt's figures once it ends.
 - **Background:** each subagent, live every 5 seconds. You see its status, time running, tokens, share of its context window, cost, a sparkline of its token growth, and what it is doing now. Background shells, monitors and workflows are listed too, from the moment Claude starts one until it finishes or is stopped. So are scheduled wake-ups (with when they fire next) and a total for the session's agents.
+
+  Shells and monitors don't call the model themselves, so their token usage is what they cost the conversation. Under each task the pane shows:
+  - its output size in tokens (estimated at 4 characters per token)
+  - how many notices it sent
+  - the tokens and cost of the replies Claude wrote to handle its notices (split evenly when one reply handles several tasks)
+
+  A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
 - **Session:** total tokens, an API-price cost estimate, and prompt-cache status.
 - **Plan limits:** 5-hour and weekly usage with reset times.
 - **Auto-compact:** turn it on or off, choose the compaction window, or compact now.
@@ -17,7 +24,7 @@ Each prompt also gets a dim line under its reply in the transcript, for example:
 
 The line shows input tokens, the share served from the prompt cache, output tokens, model requests, how much the context grew, the time taken and the prompt's share of the cost estimate. It counts the main conversation only; subagent tokens appear on their task rows. The line is drawn only and never sent to the model. It isn't saved in the transcript file, so a resumed session doesn't show it for earlier prompts.
 
-Each task in the app's task list also shows its tokens and estimated cost. When a subagent finishes, its notification in the transcript gets a line with the tokens and cost it used.
+Each task in the app's task list also shows its tokens and estimated cost. When a subagent or background task finishes, its notification in the transcript gets a line with the tokens and cost it used.
 
 ## Opening the pane
 
