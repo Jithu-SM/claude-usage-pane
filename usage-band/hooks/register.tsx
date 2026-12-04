@@ -1,9 +1,18 @@
 import { atom, read, update } from 'claude-code'
-import type { AgentInfo, Color, EngineInterface, Register, SessionUsage, TurnUsage } from 'claude-code'
+import type {
+  AgentInfo,
+  BuiltinToolResults,
+  Color,
+  EngineInterface,
+  Register,
+  SessionUsage,
+  TurnUsage,
+} from 'claude-code'
 
 import type {
   Background,
   BgAgent,
+  BgTask,
   Cache,
   Category,
   Controls,
@@ -11,6 +20,7 @@ import type {
   Limit,
   PromptRow,
   PromptUsage,
+  Wakeup,
 } from '../types'
 import {
   barParts,
@@ -25,6 +35,9 @@ import {
   windowLabel,
   type Tone,
 } from './format'
+
+/** A built-in tool's structured result, as this build declares it. */
+type ToolOut<N extends keyof BuiltinToolResults> = BuiltinToolResults[N] | undefined
 
 const PANE = 'usage'
 const TICK_MS = 5_000
@@ -53,8 +66,8 @@ const tickAtom = atom({ plugin: 'usage-band', key: 'tick' } as const, 0)
 const agentsAtom = atom({ plugin: 'usage-band', key: 'agents' } as const, [], { shape: 'agents-1' })
 const backgroundAtom = atom(
   { plugin: 'usage-band', key: 'background' } as const,
-  { tasks: [], wakeups: [], at: null },
-  { shape: 'background-1' },
+  { tasks: [], wakeups: [] },
+  { shape: 'background-2' },
 )
 const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
 
@@ -256,7 +269,89 @@ async function refreshAgents($: EngineInterface): Promise<void> {
 }
 
 function runningCount(agents: readonly BgAgent[], background: Background): number {
-  return agents.filter(a => !isFinished(a)).length + background.tasks.length
+  return agents.filter(a => !isFinished(a)).length + background.tasks.filter(isTaskRunning).length
+}
+
+// Shells, monitors, workflows and wake-ups are tracked from the tool calls that start
+// and stop them and from their notices, so no single event has to reach this mod.
+
+const TASKS_KEPT = 12
+/** The one pending ScheduleWakeup (/loop) of the session. */
+const LOOP_WAKEUP = 'loop-wakeup'
+const ENDED = new Set(['completed', 'failed', 'killed', 'stopped', 'timed out', 'error'])
+
+function isTaskRunning(task: Pick<BgTask, 'status'>): boolean {
+  return task.status === 'running' || task.status === 'pending'
+}
+
+/** Epoch milliseconds, whether given in seconds or milliseconds. */
+function msOf(time: number): number {
+  return time < 1e12 ? time * 1000 : time
+}
+
+async function trackTask($: EngineInterface, task: BgTask): Promise<void> {
+  await update($, backgroundAtom, b => ({
+    ...b,
+    tasks: [task, ...b.tasks.filter(t => t.id !== task.id)].slice(0, TASKS_KEPT),
+  }))
+}
+
+/** Marks a running task ended; a task already ended, or unknown, is left alone. */
+async function endTask($: EngineInterface, id: string, status: string): Promise<void> {
+  const now = await $.clock.now()
+  await update($, backgroundAtom, b =>
+    b.tasks.some(t => t.id === id && isTaskRunning(t))
+      ? {
+          ...b,
+          tasks: b.tasks.map(t => (t.id === id && isTaskRunning(t) ? { ...t, status, endedAt: now } : t)),
+        }
+      : b,
+  )
+}
+
+async function trackWakeup($: EngineInterface, wakeup: Wakeup): Promise<void> {
+  await update($, backgroundAtom, b => ({
+    ...b,
+    wakeups: [...b.wakeups.filter(w => w.id !== wakeup.id), wakeup],
+  }))
+}
+
+async function dropWakeups($: EngineInterface, drop: (w: Wakeup) => boolean): Promise<void> {
+  await update($, backgroundAtom, b =>
+    b.wakeups.some(drop) ? { ...b, wakeups: b.wakeups.filter(w => !drop(w)) } : b,
+  )
+}
+
+/** Ends monitors past their timeout and drops one-shot wake-ups that have fired. */
+async function tidyBackground($: EngineInterface, now: number): Promise<void> {
+  await update($, backgroundAtom, b => {
+    const isExpired = (t: BgTask) => isTaskRunning(t) && t.expiresAt !== null && t.expiresAt < now
+    const isPast = (w: Wakeup) => !w.recurring && w.at !== null && w.at < now - 60_000
+    if (!b.tasks.some(isExpired) && !b.wakeups.some(isPast)) return b
+
+    return {
+      tasks: b.tasks.map(t => (isExpired(t) ? { ...t, status: 'timed out', endedAt: t.expiresAt } : t)),
+      wakeups: b.wakeups.filter(w => !isPast(w)),
+    }
+  })
+}
+
+/** The task id and how it ended, from a task notification's text; null when it hasn't ended. */
+function noticeOf(text: string): { id: string; status: string } | null {
+  const id = /<task-id>\s*([^<\s]+)\s*<\/task-id>/.exec(text)?.[1]
+  const status = /<status>\s*([^<]+?)\s*<\/status>/.exec(text)?.[1]?.toLowerCase()
+
+  return id !== undefined && status !== undefined && ENDED.has(status) ? { id, status } : null
+}
+
+/** "in 4m", "every weekday at 9:00 · next in 2h", or the schedule as written. */
+function wakeupWhen(w: Wakeup, now: number): string {
+  const next = w.at !== null && w.at > now ? duration(w.at - now) : null
+  if (!w.recurring) return next !== null ? `in ${next}` : cronLabel(w.schedule, false)
+  const isCron = /^\S+(\s+\S+){4}$/.test(w.schedule) && /^[\d*\/,\-\s]+$/.test(w.schedule)
+  const schedule = isCron ? cronLabel(w.schedule, true) : w.schedule
+
+  return next !== null ? `${schedule} · next in ${next}` : schedule
 }
 
 const STATUS_MARKS: Record<string, { mark: string; color?: Color }> = {
@@ -305,6 +400,10 @@ export const register: Register = on => {
         await update($, tickAtom, () => now)
         const agents = await read($, agentsAtom)
         if (agents.some(a => !isFinished(a))) await refreshAgents($)
+        const background = await read($, backgroundAtom)
+        if (background.tasks.some(isTaskRunning) || background.wakeups.length > 0) {
+          await tidyBackground($, now)
+        }
       })().catch(() => undefined)
     })
 
@@ -478,33 +577,192 @@ export const register: Register = on => {
     return result
   })
 
+  // When the end-of-reply event reaches this mod, its list of in-flight work is the
+  // engine's own: it corrects anything the tool calls and notices missed.
   on('classic.Stop', async ($, e, next) => {
     const result = await next(e)
     await quietly(async () => {
-      const at = await $.clock.now()
-      const background: Background = {
-        tasks: (e.background_tasks ?? [])
-          .filter(t => t.type !== 'subagent')
+      const now = await $.clock.now()
+      const inFlight = (e.background_tasks ?? []).filter(t => t.type !== 'subagent')
+      const ids = new Set(inFlight.map(t => t.id))
+      await update($, backgroundAtom, b => {
+        const known = new Set(b.tasks.map(t => t.id))
+        const added: BgTask[] = inFlight
+          .filter(t => !known.has(t.id))
           .map(t => ({
             id: t.id,
             type: t.type,
-            status: t.status,
+            status: 'running',
             description: t.description,
             command: t.command ?? null,
             name: t.name ?? null,
-          })),
-        wakeups: (e.session_crons ?? []).map(c => ({
-          id: c.id,
-          schedule: c.schedule,
-          recurring: c.recurring,
-          prompt: c.prompt,
-        })),
-        at,
-      }
-      await update($, backgroundAtom, () => background)
+            startedAt: null,
+            endedAt: null,
+            expiresAt: null,
+          }))
+        const tasks = b.tasks.map(t =>
+          isTaskRunning(t) && !ids.has(t.id) ? { ...t, status: 'completed', endedAt: now } : t,
+        )
+        const wakeups: Wakeup[] = (e.session_crons ?? []).map(c => {
+          const old = b.wakeups.find(w => w.id === c.id) ?? b.wakeups.find(w => w.prompt === c.prompt)
+
+          return {
+            id: c.id,
+            schedule: old?.schedule ?? c.schedule,
+            recurring: c.recurring,
+            prompt: old?.prompt ?? c.prompt,
+            at: old?.at ?? null,
+          }
+        })
+
+        return { tasks: [...added, ...tasks].slice(0, TASKS_KEPT), wakeups }
+      })
     })
 
     return result
+  })
+
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const result = await next(e)
+    const id = (result.result as ToolOut<'Bash'>)?.backgroundTaskId
+    if (id !== undefined) {
+      await quietly(async () =>
+        trackTask($, {
+          id,
+          type: 'shell',
+          status: 'running',
+          description: e.description ?? '',
+          command: e.command,
+          name: null,
+          startedAt: await $.clock.now(),
+          endedAt: null,
+          expiresAt: null,
+        }),
+      )
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const result = await next(e)
+    const out = result.result as ToolOut<'Monitor'>
+    if (out?.taskId) {
+      await quietly(async () => {
+        const now = await $.clock.now()
+        await trackTask($, {
+          id: out.taskId,
+          type: 'monitor',
+          status: 'running',
+          description: e.description,
+          command: e.command ?? e.ws?.url ?? null,
+          name: null,
+          startedAt: now,
+          endedAt: null,
+          expiresAt: out.persistent ? null : now + out.timeoutMs,
+        })
+      })
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
+    const result = await next(e)
+    const out = result.result as ToolOut<'Workflow'>
+    if (out?.taskId) {
+      await quietly(async () =>
+        trackTask($, {
+          id: out.taskId,
+          type: out.taskType === 'remote_agent' ? 'remote_agent' : 'workflow',
+          status: 'running',
+          description: e.description ?? e.title ?? out.summary ?? '',
+          command: null,
+          name: out.workflowName ?? e.name ?? null,
+          startedAt: await $.clock.now(),
+          endedAt: null,
+          expiresAt: null,
+        }),
+      )
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const result = await next(e)
+    const out = result.result as ToolOut<'TaskStop'>
+    const id = out?.task_id ?? e.task_id ?? e.shell_id
+    if (out !== undefined && id !== undefined) {
+      await quietly(() => endTask($, id, 'killed'))
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'CronCreate' }, async ($, e, next) => {
+    const result = await next(e)
+    const out = result.result as ToolOut<'CronCreate'>
+    if (out !== undefined) {
+      await quietly(() =>
+        trackWakeup($, {
+          id: out.id,
+          schedule: out.humanSchedule,
+          recurring: out.recurring,
+          prompt: e.prompt,
+          at: out.nextFireAt !== undefined ? msOf(out.nextFireAt) : null,
+        }),
+      )
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'CronDelete' }, async ($, e, next) => {
+    const result = await next(e)
+    const out = result.result as ToolOut<'CronDelete'>
+    if (out !== undefined) {
+      await quietly(() =>
+        dropWakeups($, w => w.id === out.id || (out.endedLoopWakeup === true && w.id === LOOP_WAKEUP)),
+      )
+    }
+
+    return result
+  })
+
+  on('tool.call', { tool: 'ScheduleWakeup' }, async ($, e, next) => {
+    const result = await next(e)
+    const out = result.result as ToolOut<'ScheduleWakeup'>
+    if (out !== undefined) {
+      await quietly(() =>
+        e.stop === true || out.stopped === true
+          ? dropWakeups($, w => w.id === LOOP_WAKEUP)
+          : trackWakeup($, {
+              id: LOOP_WAKEUP,
+              schedule: 'once',
+              recurring: false,
+              prompt: e.reason ?? e.prompt ?? '',
+              at: msOf(out.scheduledFor),
+            }),
+      )
+    }
+
+    return result
+  })
+
+  // A task's "finished" notice ends it; a fired wake-up is dropped.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') {
+      const notice = noticeOf(e.text)
+      if (notice !== null) await quietly(() => endTask($, notice.id, notice.status))
+    } else if (e.origin.kind === 'scheduled-trigger') {
+      await quietly(async () => {
+        const now = await $.clock.now()
+        await dropWakeups($, w => w.id === LOOP_WAKEUP || (!w.recurring && w.at !== null && w.at <= now + 60_000))
+      })
+    }
+
+    return next(e)
   })
 
   on('session.compact', async ($, e, next) => {
@@ -610,6 +868,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
     const id = e.props.task?.id
     if (id === undefined) return next(e)
+    const ended = e.props.task?.status?.toLowerCase()
+    if (ended !== undefined && ENDED.has(ended)) void quietly(() => endTask($, id, ended))
     const agent = (await read($, agentsAtom)).find(a => a.id === id)
     if (agent === undefined || agent.tokens === 0) return next(e)
 
@@ -854,23 +1114,40 @@ export const register: Register = on => {
               {`  + ${hidden} earlier`}
             </Text>
           ) : null}
-          {background.tasks.map(t => (
-            <Box key={`task-${t.id}`} flexDirection="row" justifyContent="space-between" gap={1}>
-              <Text wrap="truncate-end">
-                <Text color="claude">{'▸ '}</Text>
-                <Text dimColor>{`${TASK_LABELS[t.type] ?? t.type} `}</Text>
-                <Text>{t.name ?? t.command ?? t.description}</Text>
-              </Text>
-              <Text size="footnote" dimColor>
-                {t.status}
-              </Text>
-            </Box>
-          ))}
+          {background.tasks.slice(0, 8).map(t => {
+            const live = isTaskRunning(t)
+            const status = live ? { mark: '▸', color: 'claude' as Color } : (STATUS_MARKS[t.status] ?? { mark: '•' })
+            const took =
+              t.startedAt === null
+                ? ''
+                : live
+                  ? duration(now - t.startedAt)
+                  : t.endedAt !== null
+                    ? duration(t.endedAt - t.startedAt)
+                    : ''
+            const what = t.name ?? (t.description !== '' ? t.description : (t.command ?? t.id))
+            const state = live
+              ? ['running', took]
+              : [t.status === 'completed' ? '' : t.status, took]
+
+            return (
+              <Box key={`task-${t.id}`} flexDirection="row" justifyContent="space-between" gap={1}>
+                <Text wrap="truncate-end">
+                  <Text color={status.color} dimColor={status.color === undefined}>{`${status.mark} `}</Text>
+                  <Text dimColor>{`${TASK_LABELS[t.type] ?? t.type} `}</Text>
+                  <Text dimColor={!live}>{what}</Text>
+                </Text>
+                <Text size="footnote" tabular dimColor>
+                  {state.filter(part => part !== '').join(' · ')}
+                </Text>
+              </Box>
+            )
+          })}
           {background.wakeups.map(w => (
             <Text key={`wake-${w.id}`} wrap="truncate-end">
               <Text color="suggestion">{'◷ '}</Text>
-              <Text dimColor>{`${cronLabel(w.schedule, w.recurring)} · `}</Text>
-              <Text>{firstLine(w.prompt)}</Text>
+              <Text dimColor>{`${wakeupWhen(w, now)} · `}</Text>
+              <Text>{firstLine(w.prompt) || 'wake-up'}</Text>
             </Text>
           ))}
           {agents.length > 0 ? (
@@ -878,11 +1155,6 @@ export const register: Register = on => {
               {`${agents.length} ${agents.length === 1 ? 'agent' : 'agents'} this session${
                 agentCost > 0 ? ` · ${promptCost(agentCost)}` : ''
               }`}
-            </Text>
-          ) : null}
-          {background.tasks.length > 0 && background.at !== null ? (
-            <Text size="footnote" dimColor>
-              {`Shells and workflows as of ${duration(now - background.at)} ago`}
             </Text>
           ) : null}
         </Box>

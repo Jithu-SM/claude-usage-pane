@@ -4,7 +4,7 @@ A Claude Code mod, `usage-band`, that adds a **Usage** pane beside the chat:
 
 - **Context:** fill bar with a tick where auto-compact fires, the model, and a breakdown by category (messages, tools, MCP, system prompt…).
 - **This prompt / Last prompt:** live input, cached and output tokens, request count and context growth while a prompt runs; the last prompt's figures once it ends.
-- **Background:** each subagent, live every 5 seconds. You see its status, time running, tokens, share of its context window, cost, a sparkline of its token growth, and what it is doing now. Background shells, monitors and workflows are listed too (as of the end of the last reply), along with scheduled wake-ups and a total for the session's agents.
+- **Background:** each subagent, live every 5 seconds. You see its status, time running, tokens, share of its context window, cost, a sparkline of its token growth, and what it is doing now. Background shells, monitors and workflows are listed too, from the moment Claude starts one until it finishes or is stopped. So are scheduled wake-ups (with when they fire next) and a total for the session's agents.
 - **Session:** total tokens, an API-price cost estimate, and prompt-cache status.
 - **Plan limits:** 5-hour and weekly usage with reset times.
 - **Auto-compact:** turn it on or off, choose the compaction window, or compact now.

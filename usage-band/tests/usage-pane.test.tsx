@@ -108,6 +108,25 @@ function engine(
   mock.clock(on, { now: Date.now() })
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('tool.call', { tool: 'Bash' }, () => ({
+    result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b2' },
+  }) as never)
+  on('tool.call', { tool: 'Monitor' }, () => ({ result: { taskId: 'm1', timeoutMs: 600_000 } }) as never)
+  on('tool.call', { tool: 'TaskStop' }, (_, e) => ({
+    result: { message: 'stopped', task_id: (e as unknown as { task_id: string }).task_id, task_type: 'monitor' },
+  }) as never)
+  on('tool.call', { tool: 'CronCreate' }, () => ({
+    result: {
+      id: 'c9',
+      humanSchedule: 'every weekday at 9:00',
+      recurring: true,
+      nextFireAt: Date.now() + 2 * 3_600_000 + 30_000,
+    },
+  }) as never)
+  on('tool.call', { tool: 'ScheduleWakeup' }, () => ({
+    result: { scheduledFor: Date.now() + 240_000 + 30_000, clampedDelaySeconds: 240, wasClamped: false },
+  }) as never)
   on('session.usage', () => ({ value: usage(tokens(), cost()) }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('config.list', () => ({ value: CONFIG }))
@@ -320,10 +339,71 @@ for (const surface of SURFACES) {
     expect(section).toContain('~$0.12')
     expect(section).toContain('Reading hooks/register.tsx')
     expect(section).toContain('▁')
-    expect(section).toContain('npm run dev')
+    expect(section).toContain('dev server')
     expect(section).toContain('14:30, 4 Dec')
     expect(section).toContain('check the build')
     expect(section).not.toContain('Explore\n') // the subagent isn't listed twice
+    await ui.unmount()
+  })
+
+  test(`${surface}: shells, monitors and wake-ups are tracked without the end-of-reply event`, async ($, on) => {
+    engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const call = (tool: string, input: object) =>
+      $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
+    const submit = (text: string, kind: string) =>
+      $.prompt.submit({ text, wait: false, origin: { kind } } as never)
+    const mount = () =>
+      $.ui.mount({
+        plugin: 'usage-band',
+        surface,
+        component: 'Pane',
+        requestId: 'usage',
+        props: paneProps(),
+      } as never)
+
+    await call('Bash', { command: 'npm test', description: 'Run tests', run_in_background: true })
+    await call('Monitor', { description: 'Watch the deploy log', timeout_ms: 600_000, command: 'tail -f deploy.log' })
+    await call('CronCreate', { cron: '0 9 * * 1-5', prompt: 'Morning standup notes', recurring: true })
+    await call('ScheduleWakeup', { delaySeconds: 240, reason: 'Check the CI run' })
+
+    let ui = await mount()
+    let section = (await ui.find({ key: 'background' }))?.text ?? ''
+    expect(section).toContain('2 running')
+    expect(section).toContain('Shell')
+    expect(section).toContain('Run tests')
+    expect(section).toContain('Monitor')
+    expect(section).toContain('Watch the deploy log')
+    expect(section).toContain('every weekday at 9:00 · next in 2h')
+    expect(section).toContain('Morning standup notes')
+    expect(section).toContain('in 4m')
+    expect(section).toContain('Check the CI run')
+    await ui.unmount()
+
+    // The shell's "finished" notice ends it; a monitor's event notice doesn't end the monitor.
+    await submit(
+      '<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n<summary>Background command "npm test" completed</summary>\n</task-notification>',
+      'task-notification',
+    )
+    await submit(
+      '<task-notification>\n<task-id>m1</task-id>\n<summary>New line in deploy.log</summary>\n</task-notification>',
+      'task-notification',
+    )
+    ui = await mount()
+    section = (await ui.find({ key: 'background' }))?.text ?? ''
+    expect(section).toContain('1 running')
+    expect(section).toContain('✓')
+    await ui.unmount()
+
+    // Stopping the monitor, then the wake-up firing.
+    await call('TaskStop', { task_id: 'm1' })
+    await submit('Check the CI run', 'scheduled-trigger')
+    ui = await mount()
+    section = (await ui.find({ key: 'background' }))?.text ?? ''
+    expect(section).not.toContain('running')
+    expect(section).toContain('killed')
+    expect(section).not.toContain('Check the CI run')
+    expect(section).toContain('Morning standup notes')
     await ui.unmount()
   })
 

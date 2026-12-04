@@ -90,26 +90,34 @@ export type BgAgent = {
   model: string | null
 }
 
-/** Other in-flight background work, as the end of the last reply listed it. */
+/** A background shell, monitor or workflow, tracked from the tool call that started it. */
 export type BgTask = {
   id: string
-  /** shell, monitor, workflow, ... */
+  /** shell, monitor, workflow, remote_agent, ... */
   type: string
+  /** running, completed, failed, killed, or what its notice said. */
   status: string
   description: string
   command: string | null
   name: string | null
+  startedAt: number | null
+  endedAt: number | null
+  /** When a monitor stops by itself; null when it doesn't. */
+  expiresAt: number | null
 }
 
 /** A scheduled wake-up of this session (CronCreate, ScheduleWakeup, /loop). */
-export type Wakeup = { id: string; schedule: string; recurring: boolean; prompt: string }
-
-export type Background = {
-  tasks: BgTask[]
-  wakeups: Wakeup[]
-  /** When the list was taken; null before the first reply ends. */
+export type Wakeup = {
+  id: string
+  /** "every weekday at 9:00", or the cron expression. */
+  schedule: string
+  recurring: boolean
+  prompt: string
+  /** The next fire time, when known. */
   at: number | null
 }
+
+export type Background = { tasks: BgTask[]; wakeups: Wakeup[] }
 
 declare module 'claude-code' {
   interface PluginState {
