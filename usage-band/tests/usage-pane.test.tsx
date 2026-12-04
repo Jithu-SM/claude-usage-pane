@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
+import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -55,6 +55,33 @@ const CONFIG = [
   },
 ] as unknown as ConfigRow[]
 
+const EXPLORER = {
+  id: 'a1',
+  description: 'Explore the codebase',
+  type: 'Explore',
+  status: 'running',
+  kind: 'local_agent',
+  taskStatus: 'running',
+  label: 'Reading hooks/register.tsx',
+  startTime: Date.now() - 130_000,
+  cwd: '/tmp',
+  model: 'claude-sonnet-5-5',
+  contextWindowSize: 200_000,
+  tokenCount: 45_200,
+  tokenSamples: [10_000, 20_000, 30_000, 45_200],
+  cost: { usd: 0.12 },
+  hasRow: true,
+} as unknown as AgentInfo
+
+const STOP_WITH_WORK = {
+  stop_hook_active: false,
+  background_tasks: [
+    { id: 'b1', type: 'shell', status: 'running', description: 'dev server', command: 'npm run dev' },
+    { id: 'a1', type: 'subagent', status: 'running', description: 'Explore', agent_type: 'Explore' },
+  ],
+  session_crons: [{ id: 'c1', schedule: '30 14 4 12 *', recurring: false, prompt: 'check the build' }],
+}
+
 const STEP_USAGE: TurnUsage = {
   input_tokens: 1_200,
   cache_creation_input_tokens: 3_000,
@@ -72,11 +99,15 @@ function engine(
   sets: [string, unknown][]
   panes: { opens: number; closes: number; isOpen: boolean }
   places: string[]
+  agents: AgentInfo[]
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
   const places: string[] = []
+  const agents: AgentInfo[] = []
   mock.clock(on, { now: Date.now() })
+  on('agent.list', () => ({ value: [...agents] }))
+  on('classic.Stop', () => ({}) as never)
   on('session.usage', () => ({ value: usage(tokens(), cost()) }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
   on('config.list', () => ({ value: CONFIG }))
@@ -123,7 +154,7 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places }
+  return { sets, panes, places, agents }
 }
 
 async function step($: Engine, turnId: string, index: number) {
@@ -269,6 +300,33 @@ for (const surface of SURFACES) {
     await other.unmount()
   })
 
+  test(`${surface}: the pane lists subagents, shells and wake-ups`, async ($, on) => {
+    const { agents } = engine(on, () => 88_223)
+    agents.push(EXPLORER)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    await $.classic.Stop(STOP_WITH_WORK as never)
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    const section = (await ui.find({ key: 'background' }))?.text ?? ''
+    expect(section).toContain('2 running')
+    expect(section).toContain('Explore the codebase')
+    expect(section).toContain('45.2k (23%)')
+    expect(section).toContain('~$0.12')
+    expect(section).toContain('Reading hooks/register.tsx')
+    expect(section).toContain('▁')
+    expect(section).toContain('npm run dev')
+    expect(section).toContain('14:30, 4 Dec')
+    expect(section).toContain('check the build')
+    expect(section).not.toContain('Explore\n') // the subagent isn't listed twice
+    await ui.unmount()
+  })
+
   test(`${surface}: the controls change auto-compact and its window`, async ($, on) => {
     const { sets } = engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
@@ -333,8 +391,40 @@ test('desktop: a task row in the agent list shows its tokens and cost', async ($
   await ui.unmount()
 })
 
+test('desktop: a finished subagent\'s notification shows what it used', async ($, on) => {
+  const { agents } = engine(on, () => 88_223)
+  agents.push({ ...EXPLORER, status: 'completed', taskStatus: 'completed' } as AgentInfo)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  const ui = await $.ui.mount({
+    plugin: 'usage-band',
+    surface: 'desktop',
+    component: 'UserMessage',
+    props: {
+      text: 'Agent "Explore the codebase" completed',
+      origin: { kind: 'task-notification' },
+      isExpanded: false,
+      task: { id: 'a1', status: 'completed' },
+    },
+  } as never)
+  const line = (await ui.find({ key: 'task-usage-a1' }))?.text ?? ''
+  expect(line).toContain('Explore · 45.2k tokens · ~$0.12')
+  await ui.unmount()
+
+  // A prompt row with no task is left as it was.
+  const plain = await $.ui.mount({
+    plugin: 'usage-band',
+    surface: 'desktop',
+    component: 'UserMessage',
+    props: { text: 'hi', origin: { kind: 'composer' }, isExpanded: false },
+  } as never)
+  expect(JSON.stringify(await plain.drawn())).not.toContain('tokens')
+  await plain.unmount()
+})
+
 test('desktop: the chip beside the message box toggles the pane', async ($, on) => {
-  const { panes } = engine(on, () => 88_223)
+  const { panes, agents } = engine(on, () => 88_223)
+  agents.push(EXPLORER)
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
   const opensAtStart = panes.opens
 
@@ -347,6 +437,7 @@ test('desktop: the chip beside the message box toggles the pane', async ($, on) 
   const chip = JSON.stringify(await ui.drawn({ in: 'usage-chip' }))
   expect(chip).toContain('Usage')
   expect(chip).toContain('22%')
+  expect(chip).toContain('⟳1')
 
   // A click in the chip: down then up with the left button.
   panes.isOpen = false

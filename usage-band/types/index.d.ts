@@ -67,6 +67,50 @@ export type Controls = {
   isWindowLocked: boolean
 }
 
+/** A subagent or teammate, as `$.agent.list()` last gave it. Kept after the engine drops it. */
+export type BgAgent = {
+  id: string
+  description: string
+  /** Its agent type: `Explore`, `general-purpose`, ... */
+  type: string
+  /** pending, running, waiting, idle, completed, failed or killed. */
+  status: string
+  /** Its latest progress summary, else its description. */
+  label: string
+  startTime: number
+  /** When it was first seen finished; null while it runs, or if it was first seen finished. */
+  endedAt: number | null
+  /** Its latest request's input plus all its output, as the task list shows. */
+  tokens: number
+  /** Its model's context window; null when unknown. */
+  window: number | null
+  /** Its last token readings, about five seconds apart. */
+  samples: number[]
+  costUsd: number | null
+  model: string | null
+}
+
+/** Other in-flight background work, as the end of the last reply listed it. */
+export type BgTask = {
+  id: string
+  /** shell, monitor, workflow, ... */
+  type: string
+  status: string
+  description: string
+  command: string | null
+  name: string | null
+}
+
+/** A scheduled wake-up of this session (CronCreate, ScheduleWakeup, /loop). */
+export type Wakeup = { id: string; schedule: string; recurring: boolean; prompt: string }
+
+export type Background = {
+  tasks: BgTask[]
+  wakeups: Wakeup[]
+  /** When the list was taken; null before the first reply ends. */
+  at: number | null
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-band': {
@@ -75,6 +119,8 @@ declare module 'claude-code' {
       current: Shaped<PromptUsage | null>
       last: Shaped<PromptUsage | null>
       promptRows: Shaped<PromptRow[]>
+      agents: Shaped<BgAgent[]>
+      background: Shaped<Background>
       totals: Shaped<Totals>
       costUsd: number | null
       cache: Shaped<Cache | null>

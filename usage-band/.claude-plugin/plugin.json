@@ -1,7 +1,7 @@
 {
   "name": "usage-band",
-  "version": "0.5.0",
-  "description": "A side pane with context fill, live prompt tokens, session totals, plan limits and auto-compact controls, plus a usage line under each prompt in the transcript and token counts on each task",
+  "version": "0.6.0",
+  "description": "A side pane with context fill, live prompt tokens, background tasks, session totals, plan limits and auto-compact controls, plus a usage line under each prompt and token counts on each task",
   "author": {
     "name": "Jithu S"
   },

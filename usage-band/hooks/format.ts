@@ -66,3 +66,38 @@ export const LIMIT_LABELS: Record<string, string> = {
 export function limitLabel(kind: string): string {
   return LIMIT_LABELS[kind] ?? kind.replace(/_/g, ' ')
 }
+
+const SPARKS = '▁▂▃▄▅▆▇█'
+
+/** Token readings as a small bar chart: "▁▂▃▅▇". Empty for fewer than two readings. */
+export function sparkline(samples: readonly number[], width = 8): string {
+  const recent = samples.slice(-width)
+  if (recent.length < 2) return ''
+  const low = Math.min(...recent)
+  const span = Math.max(...recent) - low
+
+  return recent
+    .map(n => SPARKS[span === 0 ? 0 : Math.round(((n - low) / span) * (SPARKS.length - 1))])
+    .join('')
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+/** A one-shot cron ("30 14 4 12 *") as "14:30, 4 Dec"; anything else as written. */
+export function cronLabel(schedule: string, recurring: boolean): string {
+  const fields = schedule.trim().split(/\s+/)
+  if (!recurring && fields.length === 5) {
+    const [min = NaN, hour = NaN, day = NaN, month = NaN] = fields.map(Number)
+    const monthName = MONTHS[month - 1]
+    if ([min, hour, day].every(Number.isInteger) && monthName !== undefined) {
+      return `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}, ${day} ${monthName}`
+    }
+  }
+
+  return recurring ? `repeats ${schedule}` : schedule
+}
+
+/** The first line of a model-written summary. */
+export function firstLine(text: string): string {
+  return text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
+}

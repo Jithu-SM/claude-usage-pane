@@ -1,12 +1,25 @@
 import { atom, read, update } from 'claude-code'
-import type { Color, EngineInterface, Register, SessionUsage, TurnUsage } from 'claude-code'
+import type { AgentInfo, Color, EngineInterface, Register, SessionUsage, TurnUsage } from 'claude-code'
 
-import type { Cache, Category, Controls, Fill, Limit, PromptRow, PromptUsage } from '../types'
+import type {
+  Background,
+  BgAgent,
+  Cache,
+  Category,
+  Controls,
+  Fill,
+  Limit,
+  PromptRow,
+  PromptUsage,
+} from '../types'
 import {
   barParts,
   compact,
+  cronLabel,
   duration,
+  firstLine,
   limitLabel,
+  sparkline,
   toneOf,
   usd,
   windowLabel,
@@ -14,7 +27,7 @@ import {
 } from './format'
 
 const PANE = 'usage'
-const TICK_MS = 15_000
+const TICK_MS = 5_000
 /** Transcript rows kept for drawing; older ones scroll far out of view. */
 const MAX_ROWS = 300
 
@@ -37,6 +50,12 @@ const controlsAtom = atom(
   { shape: 'controls-1' },
 )
 const tickAtom = atom({ plugin: 'usage-band', key: 'tick' } as const, 0)
+const agentsAtom = atom({ plugin: 'usage-band', key: 'agents' } as const, [], { shape: 'agents-1' })
+const backgroundAtom = atom(
+  { plugin: 'usage-band', key: 'background' } as const,
+  { tasks: [], wakeups: [], at: null },
+  { shape: 'background-1' },
+)
 const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
 
 async function openPane($: EngineInterface): Promise<void> {
@@ -184,6 +203,80 @@ function promptCost(costUsd: number): string {
 }
 
 // ---------------------------------------------------------------------------
+// Background work: subagents live from $.agent.list(), the rest from each reply's end
+
+const FINISHED = new Set(['completed', 'failed', 'killed'])
+const AGENTS_KEPT = 50
+
+function isFinished(agent: Pick<BgAgent, 'status'>): boolean {
+  return FINISHED.has(agent.status)
+}
+
+function bgAgentOf(info: AgentInfo, old: BgAgent | undefined, now: number): BgAgent {
+  const status = info.status
+  const endedAt = FINISHED.has(status)
+    ? (old?.endedAt ?? (old !== undefined && !isFinished(old) ? now : null))
+    : null
+
+  return {
+    id: info.id,
+    description: info.description,
+    type: info.type,
+    status,
+    label: info.label,
+    startTime: info.startTime,
+    endedAt,
+    tokens: info.tokenCount,
+    window: info.contextWindowSize ?? null,
+    samples: [...info.tokenSamples],
+    costUsd: info.cost?.usd ?? null,
+    model: info.model ?? null,
+  }
+}
+
+/** Reads the session's agents and keeps the ones the engine has since dropped. */
+async function refreshAgents($: EngineInterface): Promise<void> {
+  const list = await $.agent.list()
+  const now = await $.clock.now()
+  await update($, agentsAtom, previous => {
+    const byId = new Map(previous.map(a => [a.id, a]))
+    let isChanged = false
+    for (const info of list) {
+      const old = byId.get(info.id)
+      const fresh = bgAgentOf(info, old, now)
+      if (old === undefined || JSON.stringify(old) !== JSON.stringify(fresh)) {
+        byId.set(info.id, fresh)
+        isChanged = true
+      }
+    }
+    if (!isChanged) return previous
+
+    return [...byId.values()].sort((a, b) => b.startTime - a.startTime).slice(0, AGENTS_KEPT)
+  })
+}
+
+function runningCount(agents: readonly BgAgent[], background: Background): number {
+  return agents.filter(a => !isFinished(a)).length + background.tasks.length
+}
+
+const STATUS_MARKS: Record<string, { mark: string; color?: Color }> = {
+  running: { mark: '●', color: 'claude' },
+  pending: { mark: '○', color: 'claude' },
+  waiting: { mark: '◐', color: 'warning' },
+  idle: { mark: '○' },
+  completed: { mark: '✓', color: 'success' },
+  failed: { mark: '✗', color: 'error' },
+  killed: { mark: '■', color: 'warning' },
+}
+
+const TASK_LABELS: Record<string, string> = {
+  shell: 'Shell',
+  monitor: 'Monitor',
+  workflow: 'Workflow',
+  remote_agent: 'Remote agent',
+}
+
+// ---------------------------------------------------------------------------
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -204,11 +297,15 @@ export const register: Register = on => {
       await update($, modelAtom, () => model)
     })
 
+    await quietly(() => refreshAgents($))
+
     $.clock.every(TICK_MS, () => {
-      void $.clock
-        .now()
-        .then(now => update($, tickAtom, () => now))
-        .catch(() => undefined)
+      void (async () => {
+        const now = await $.clock.now()
+        await update($, tickAtom, () => now)
+        const agents = await read($, agentsAtom)
+        if (agents.some(a => !isFinished(a))) await refreshAgents($)
+      })().catch(() => undefined)
     })
 
     return result
@@ -246,13 +343,14 @@ export const register: Register = on => {
 
     const fill = await read($, fillAtom)
     const isOpen = await read($, paneOpenAtom)
+    const running = runningCount(await read($, agentsAtom), await read($, backgroundAtom))
     const { Client } = $.ui.resolve(e)
 
     return (
       <Client
         key="usage-chip"
         module="./chip.tsx"
-        props={{ percent: fill?.percent ?? null, color: contextColor(fill), isOpen }}
+        props={{ percent: fill?.percent ?? null, color: contextColor(fill), isOpen, running }}
       />
     )
   })
@@ -293,7 +391,11 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId !== undefined) return next(e)
+    if (e.agentId !== undefined) {
+      void quietly(() => refreshAgents($))
+
+      return next(e)
+    }
 
     let contextStart: number | null = null
     await quietly(async () => {
@@ -323,6 +425,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    await quietly(() => refreshAgents($))
     if (e.agentId !== undefined) return result
 
     const now = await $.clock.now()
@@ -371,6 +474,35 @@ export const register: Register = on => {
       }
     }
     await update($, currentAtom, () => null)
+
+    return result
+  })
+
+  on('classic.Stop', async ($, e, next) => {
+    const result = await next(e)
+    await quietly(async () => {
+      const at = await $.clock.now()
+      const background: Background = {
+        tasks: (e.background_tasks ?? [])
+          .filter(t => t.type !== 'subagent')
+          .map(t => ({
+            id: t.id,
+            type: t.type,
+            status: t.status,
+            description: t.description,
+            command: t.command ?? null,
+            name: t.name ?? null,
+          })),
+        wakeups: (e.session_crons ?? []).map(c => ({
+          id: c.id,
+          schedule: c.schedule,
+          recurring: c.recurring,
+          prompt: c.prompt,
+        })),
+        at,
+      }
+      await update($, backgroundAtom, () => background)
+    })
 
     return result
   })
@@ -473,6 +605,31 @@ export const register: Register = on => {
   })
 
   // -------------------------------------------------------------------------
+  // A finished subagent's notification row: what it used.
+
+  on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
+    const id = e.props.task?.id
+    if (id === undefined) return next(e)
+    const agent = (await read($, agentsAtom)).find(a => a.id === id)
+    if (agent === undefined || agent.tokens === 0) return next(e)
+
+    const { Box, Text } = $.ui.resolve(e)
+    const row = await next(e)
+    const cost = agent.costUsd !== null && agent.costUsd > 0 ? ` · ${promptCost(agent.costUsd)}` : ''
+
+    return (
+      <Box flexDirection="column">
+        {row}
+        <Box key={`task-usage-${agent.id}`} paddingLeft={2}>
+          <Text size="footnote" tabular dimColor wrap="truncate-end">
+            {`↳ ${agent.type} · ${compact(agent.tokens)} tokens${cost}`}
+          </Text>
+        </Box>
+      </Box>
+    )
+  })
+
+  // -------------------------------------------------------------------------
   // Each task in the agent list: its tokens and estimated cost beside its words.
 
   on('ui.render', { component: 'AgentRow' }, async ($, e, next) => {
@@ -508,6 +665,9 @@ export const register: Register = on => {
     const cache = await read($, cacheAtom)
     const model = await read($, modelAtom)
     const controls = await read($, controlsAtom)
+    const agents = await read($, agentsAtom)
+    const background = await read($, backgroundAtom)
+    const running = runningCount(agents, background)
 
     const percent = fill?.percent ?? 0
     const compactPercent =
@@ -576,6 +736,11 @@ export const register: Register = on => {
               {`Running · ${compact(inputOf(current))} in · ${compact(current.output)} out`}
             </Text>
           ) : null}
+          {running > 0 ? (
+            <Text tabular color="claude">
+              {`${running} running in background`}
+            </Text>
+          ) : null}
           {limits.map(l => (
             <Text key={l.kind} tabular dimColor>
               {`${limitLabel(l.kind)} ${l.percentUsed}%`}
@@ -625,6 +790,103 @@ export const register: Register = on => {
         $.ui.toast(`Couldn't compact: ${String(error)}`)
       }
       await quietly(() => refreshAll($))
+    }
+
+    const backgroundSection = () => {
+      const active = agents.filter(a => !isFinished(a))
+      const recent = agents.filter(a => isFinished(a)).slice(0, Math.max(0, 6 - active.length))
+      const shown = [...active, ...recent]
+      const hidden = agents.length - shown.length
+      const agentCost = agents.reduce((n, a) => n + (a.costUsd ?? 0), 0)
+      const isEmpty =
+        agents.length === 0 && background.tasks.length === 0 && background.wakeups.length === 0
+
+      return (
+        <Box key="background" flexDirection="column">
+          {heading(
+            'BACKGROUND',
+            running > 0 ? `${running} running` : undefined,
+            running > 0 ? 'claude' : undefined,
+          )}
+          {isEmpty ? (
+            <Text dimColor italic>
+              No subagents, shells or wake-ups yet
+            </Text>
+          ) : null}
+          {shown.map(a => {
+            const status = STATUS_MARKS[a.status] ?? { mark: '•' }
+            const done = isFinished(a)
+            const took =
+              !done ? duration(now - a.startTime) : a.endedAt !== null ? duration(a.endedAt - a.startTime) : ''
+            const share =
+              a.window !== null && a.window > 0 ? ` (${Math.round((a.tokens / a.window) * 100)}%)` : ''
+            const cost = a.costUsd !== null && a.costUsd > 0 ? ` · ${promptCost(a.costUsd)}` : ''
+            const spark = done ? '' : sparkline(a.samples)
+            const doing = firstLine(a.label)
+
+            return (
+              <Box key={`agent-${a.id}`} flexDirection="column">
+                <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                  <Text wrap="truncate-end">
+                    <Text color={status.color} dimColor={status.color === undefined}>{`${status.mark} `}</Text>
+                    <Text dimColor={done}>{a.description}</Text>
+                  </Text>
+                  {took !== '' ? (
+                    <Text size="footnote" tabular dimColor>
+                      {took}
+                    </Text>
+                  ) : null}
+                </Box>
+                <Text size="footnote" tabular wrap="truncate-end">
+                  <Text dimColor>{`  ${a.type} · ${compact(a.tokens)}${share}${cost}`}</Text>
+                  {spark !== '' ? <Text color="claude">{`  ${spark}`}</Text> : null}
+                </Text>
+                {!done && doing !== '' && doing !== a.description ? (
+                  <Text size="footnote" dimColor italic wrap="truncate-end">
+                    {`  ${doing}`}
+                  </Text>
+                ) : null}
+              </Box>
+            )
+          })}
+          {hidden > 0 ? (
+            <Text size="footnote" dimColor>
+              {`  + ${hidden} earlier`}
+            </Text>
+          ) : null}
+          {background.tasks.map(t => (
+            <Box key={`task-${t.id}`} flexDirection="row" justifyContent="space-between" gap={1}>
+              <Text wrap="truncate-end">
+                <Text color="claude">{'▸ '}</Text>
+                <Text dimColor>{`${TASK_LABELS[t.type] ?? t.type} `}</Text>
+                <Text>{t.name ?? t.command ?? t.description}</Text>
+              </Text>
+              <Text size="footnote" dimColor>
+                {t.status}
+              </Text>
+            </Box>
+          ))}
+          {background.wakeups.map(w => (
+            <Text key={`wake-${w.id}`} wrap="truncate-end">
+              <Text color="suggestion">{'◷ '}</Text>
+              <Text dimColor>{`${cronLabel(w.schedule, w.recurring)} · `}</Text>
+              <Text>{firstLine(w.prompt)}</Text>
+            </Text>
+          ))}
+          {agents.length > 0 ? (
+            <Text size="footnote" tabular dimColor>
+              {`${agents.length} ${agents.length === 1 ? 'agent' : 'agents'} this session${
+                agentCost > 0 ? ` · ${promptCost(agentCost)}` : ''
+              }`}
+            </Text>
+          ) : null}
+          {background.tasks.length > 0 && background.at !== null ? (
+            <Text size="footnote" dimColor>
+              {`Shells and workflows as of ${duration(now - background.at)} ago`}
+            </Text>
+          ) : null}
+        </Box>
+      )
     }
 
     return (
@@ -695,6 +957,8 @@ export const register: Register = on => {
             </Box>
           )}
         </Box>
+
+        {backgroundSection()}
 
         <Box key="session" flexDirection="column">
           {heading('SESSION', totals.prompts > 0 ? `${totals.prompts} prompts` : undefined)}

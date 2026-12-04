@@ -1,7 +1,7 @@
 import type { ClientSurface, RenderElement } from 'claude-code'
 
 /** What the hooks module hands the chip on each redraw. */
-type ChipProps = { percent: number | null; color: string; isOpen: boolean }
+type ChipProps = { percent: number | null; color: string; isOpen: boolean; running?: number }
 type ChipState = { isHover: boolean; isDown: boolean }
 
 /**
@@ -40,6 +40,9 @@ export default function UsageChip(props: ChipProps, surface: ClientSurface<ChipS
       <Text bold color={props.color}>
         {props.percent === null ? '—' : `${props.percent}%`}
       </Text>
+      {props.running !== undefined && props.running > 0 ? (
+        <Text color="claude">{` ⟳${props.running}`}</Text>
+      ) : null}
     </Box>
   )
 }
