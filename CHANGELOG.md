@@ -1,0 +1,93 @@
+# Changelog
+
+All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
+
+## [0.9.0] - 2026-12-04
+
+### Added
+
+- **History** section in the Usage pane: a bar chart of the last 7 days, one bar per day, split into a colour for each project.
+  - A **Bars show** switch picks tokens or cost, and your choice is remembered.
+  - A list under the chart gives each project's share of the week, with its tokens and cost. The project you're in is shown in bold.
+  - Today's bar updates live while you work.
+- Every session adds what it uses to a shared history, including its subagents and background work. The history is saved on your computer and kept for 60 days.
+- Sessions that save at the same moment are merged, so no session's usage is lost.
+- A worktree counts as its repository.
+
+The history starts when you install this version. Earlier days stay empty.
+
+## [0.8.0] - 2026-12-04
+
+### Added
+
+- **Alerts**: a pop-up and a short chime when usage passes a level you choose.
+  - Context fills past 70, 80 or 90% (default 80%). The alert says where auto-compact will kick in.
+  - A 5-hour or weekly plan limit passes 75, 90 or 95% (default 90%). The alert says when it resets.
+  - A single prompt costs more than $0.50, $1, $2 or $5 (default $1).
+- Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets.
+- The **Alerts** section in the pane holds the settings, an optional system notification, the last few alerts and a **Test alert** button. Settings are saved for every session.
+
+## [0.7.0] - 2026-12-04
+
+### Added
+
+- Token usage for each background shell, monitor and workflow in the pane:
+  - a shell's output size in tokens, estimated at 4 characters per token
+  - how many notices a task sent
+  - the tokens and cost of the replies Claude wrote to handle its notices, split evenly when one reply handles several tasks
+  - for a workflow, the tokens its own agents used
+- A finished background task's notification in the transcript shows the same usage line.
+
+## [0.6.1] - 2026-12-04
+
+### Fixed
+
+- Background shells, monitors, workflows and wake-ups no longer go missing when another plugin skips the mod's end-of-reply hook. They're now tracked from the tool calls that start and stop them, and from their finished notices.
+
+### Added
+
+- Finished tasks show how long they took.
+- Wake-ups show when they fire next.
+
+## [0.6.0] - 2026-12-04
+
+### Added
+
+- **Background** section in the pane.
+  - Each subagent is listed live, with its status, time running, tokens, share of its context window, cost, a sparkline of its token growth and what it's doing now.
+  - Background shells, monitors, workflows and scheduled wake-ups are listed too, with a total for the session's agents.
+- The Usage chip shows how many things are running in the background, for example `⟳2`.
+- A finished subagent's notification in the transcript shows the tokens and cost it used.
+
+## [0.5.0] - 2026-12-03
+
+First public release.
+
+### Added
+
+- A dim usage line under each prompt's reply in the transcript, with input and cached tokens, output, requests, context growth, time and cost.
+
+The release also includes everything built before it:
+
+- A docked **Usage** pane with:
+  - the context fill and its breakdown
+  - live tokens for the running prompt, then the last prompt
+  - session totals with a cost estimate
+  - plan limits with reset times
+  - auto-compact controls
+- Tokens and cost on each task in the app's task list.
+- Three ways to open the pane: the **Usage** chip beside the message box, a right-click menu row, and `/usage-pane`.
+
+### Earlier versions (not published)
+
+- **0.4.0:** the Usage chip and the right-click menu row.
+- **0.3.0:** the side pane replaced the row above the message box. It added live prompt tokens, auto-compact controls and task token counts.
+- **0.2.0:** a restyled row.
+- **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
+
+[0.9.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/Jithu-SM/claude-usage-pane/releases/tag/v0.5.0
