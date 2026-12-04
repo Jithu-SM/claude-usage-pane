@@ -156,9 +156,29 @@ export type AlertState = {
   recent: RaisedAlert[]
 }
 
+/** One project's usage on one day: tokens read fresh, read from cache and written, and cost. */
+export type DayUsage = { input: number; cached: number; output: number; costUsd: number; prompts: number }
+
+/** Usage kept across sessions: local date (YYYY-MM-DD) → project folder → usage. */
+export type History = Record<string, Record<string, DayUsage>>
+
+/** This session's usage not yet written to the shared history. */
+export type HistoryPending = DayUsage & {
+  /** The session's cost estimate when its cost was last counted; null before a reading. */
+  costMark: number | null
+  /** When the history was last written or read. */
+  syncedAt: number
+}
+
+/** What the history chart's bars measure. */
+export type HistoryMetric = 'tokens' | 'cost'
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-band': {
+      history: Shaped<History>
+      historyPending: Shaped<HistoryPending>
+      historyMetric: HistoryMetric
       fill: Shaped<Fill | null>
       planLimits: Shaped<Limit[]>
       current: Shaped<PromptUsage | null>

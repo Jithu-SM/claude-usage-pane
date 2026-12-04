@@ -18,8 +18,11 @@ import type {
   Cache,
   Category,
   Controls,
+  DayUsage,
   Fill,
   Handled,
+  History,
+  HistoryMetric,
   Limit,
   PromptRow,
   PromptUsage,
@@ -29,10 +32,15 @@ import {
   barParts,
   compact,
   cronLabel,
+  dayKey,
   duration,
   firstLine,
+  lastDays,
   limitLabel,
+  projectName,
+  projectOf,
   sparkline,
+  stackCells,
   toneOf,
   usd,
   windowLabel,
@@ -82,6 +90,21 @@ const backgroundAtom = atom(
   { shape: 'background-3' },
 )
 const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
+const EMPTY_DAY: DayUsage = { input: 0, cached: 0, output: 0, costUsd: 0, prompts: 0 }
+const historyAtom = atom({ plugin: 'usage-band', key: 'history' } as const, {}, { shape: 'history-1' })
+const historyPendingAtom = atom(
+  { plugin: 'usage-band', key: 'historyPending' } as const,
+  { ...EMPTY_DAY, costMark: null, syncedAt: 0 },
+  { shape: 'history-pending-1' },
+)
+const historyMetricAtom = atom({ plugin: 'usage-band', key: 'historyMetric' } as const, 'tokens')
+/** The `$.store` key every session adds its usage to. */
+const HISTORY_KEY = 'history'
+const HISTORY_DAYS_KEPT = 60
+/** How often a session writes what it used between prompts, and reads what others wrote. */
+const HISTORY_SYNC_MS = 60_000
+/** Projects drawn in their own colour; the rest share one. */
+const PROJECT_COLORS: Color[] = ['claude', 'suggestion', 'planMode', 'merged']
 
 async function openPane($: EngineInterface): Promise<void> {
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Usage' })
@@ -565,6 +588,131 @@ async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): P
   await quietly(() => $.store.set('alerts', settings))
 }
 
+// ---------------------------------------------------------------------------
+// Usage history, kept across sessions in `$.store`
+
+function dayUsageOf(value: unknown): DayUsage {
+  const o = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const n = (key: keyof DayUsage) => {
+    const v = o[key]
+
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
+  }
+
+  return { input: n('input'), cached: n('cached'), output: n('output'), costUsd: n('costUsd'), prompts: n('prompts') }
+}
+
+/** The stored history, whatever an earlier version or a hand edit left there. */
+function historyOf(value: unknown): History {
+  const days = (value as { days?: unknown } | null | undefined)?.days
+  if (typeof days !== 'object' || days === null) return {}
+  const history: History = {}
+  for (const [day, projects] of Object.entries(days)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || typeof projects !== 'object' || projects === null) continue
+    history[day] = Object.fromEntries(Object.entries(projects).map(([p, u]) => [p, dayUsageOf(u)]))
+  }
+
+  return history
+}
+
+function addDay(a: DayUsage, b: DayUsage, sign = 1): DayUsage {
+  return {
+    input: a.input + sign * b.input,
+    cached: a.cached + sign * b.cached,
+    output: a.output + sign * b.output,
+    costUsd: Math.max(0, a.costUsd + sign * b.costUsd),
+    prompts: a.prompts + sign * b.prompts,
+  }
+}
+
+function isEmptyDay(d: DayUsage): boolean {
+  return d.input + d.cached + d.output + d.prompts === 0 && d.costUsd < 1e-9
+}
+
+function tokensOf(d: DayUsage): number {
+  return d.input + d.cached + d.output
+}
+
+/** Drops days older than the ones kept. */
+function pruneHistory(history: History, now: number): History {
+  const oldest = dayKey(now - HISTORY_DAYS_KEPT * 86_400_000)
+
+  return Object.fromEntries(Object.entries(history).filter(([day]) => day >= oldest))
+}
+
+/** Adds what the session's cost estimate rose by since it was last counted. */
+async function countCost($: EngineInterface): Promise<void> {
+  const cost = await read($, costAtom)
+  const pending = await read($, historyPendingAtom)
+  if (cost === null || cost === pending.costMark) return
+  await update($, historyPendingAtom, p => {
+    if (p.costMark === null) return { ...p, costMark: cost }
+    // A lower figure means the session started over (/clear): all of it is new.
+    const rise = cost >= p.costMark ? cost - p.costMark : cost
+
+    return { ...p, costUsd: p.costUsd + rise, costMark: cost }
+  })
+}
+
+/** Writes one session's usage at a time, so two writes never take the same figures. */
+let historyWrites: Promise<void> = Promise.resolve()
+
+/**
+ * Adds this session's uncounted usage to today's row for its project, merging with what other
+ * sessions wrote: a write that finds the history changed under it reads it again and retries.
+ * With `alsoRead`, reads the history even when there is nothing to add.
+ */
+function syncHistory($: EngineInterface, alsoRead = false): Promise<void> {
+  historyWrites = historyWrites.then(() => writeHistory($, alsoRead)).catch(() => undefined)
+
+  return historyWrites
+}
+
+async function writeHistory($: EngineInterface, alsoRead: boolean): Promise<void> {
+  await countCost($)
+  const now = await $.clock.now()
+  const pending = await read($, historyPendingAtom)
+  const taken: DayUsage = {
+    input: pending.input,
+    cached: pending.cached,
+    output: pending.output,
+    costUsd: pending.costUsd,
+    prompts: pending.prompts,
+  }
+
+  if (isEmptyDay(taken)) {
+    if (!alsoRead) return
+    const history = pruneHistory(historyOf(await $.store.get(HISTORY_KEY)), now)
+    await update($, historyAtom, () => history)
+    await update($, historyPendingAtom, p => ({ ...p, syncedAt: now }))
+
+    return
+  }
+
+  const project = projectOf(await $.session.root())
+  const day = dayKey(now)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(HISTORY_KEY, { isVersioned: true })
+    const history = pruneHistory(historyOf(held.value), now)
+    const row = history[day] ?? {}
+    const next: History = { ...history, [day]: { ...row, [project]: addDay(row[project] ?? EMPTY_DAY, taken) } }
+    const { isSet } = await $.store.set(HISTORY_KEY, { days: next }, { ifVersion: held.version })
+    if (isSet) {
+      // Usage counted while this write ran stays pending for the next one.
+      await update($, historyPendingAtom, p => ({ ...p, ...addDay(p, taken, -1), syncedAt: now }))
+      await update($, historyAtom, () => next)
+
+      return
+    }
+  }
+  // Still busy: the figures stay pending and go with the next write.
+}
+
+async function setHistoryMetric($: EngineInterface, metric: HistoryMetric): Promise<void> {
+  await update($, historyMetricAtom, () => metric)
+  await quietly(() => $.store.set('historyMetric', metric))
+}
+
 export const register: Register = on => {
   /** The main-loop reply that is handling task notices, and whose. */
   let handling: { turnId: string; ids: string[] } | null = null
@@ -584,6 +732,14 @@ export const register: Register = on => {
       await update($, alertSettingsAtom, () => saved)
     })
     await quietly(() => refreshAll($))
+    await quietly(async () => {
+      // Count cost from here: a resumed session's earlier cost is already in the history.
+      const cost = await read($, costAtom)
+      await update($, historyPendingAtom, p => (p.costMark === null ? { ...p, costMark: cost } : p))
+      const metric = await $.store.get('historyMetric')
+      if (metric === 'tokens' || metric === 'cost') await update($, historyMetricAtom, () => metric)
+    })
+    void syncHistory($, true)
     await quietly(() => refreshControls($))
     await quietly(async () => {
       const model = await $.session.model()
@@ -604,6 +760,10 @@ export const register: Register = on => {
         }
         for (const task of background.tasks.filter(t => isTaskRunning(t) && t.outputPath !== null)) {
           await quietly(() => refreshOutput($, task))
+        }
+        // Usage between prompts (background agents), and what other sessions added.
+        if (now - (await read($, historyPendingAtom)).syncedAt >= HISTORY_SYNC_MS) {
+          await syncHistory($, await read($, paneOpenAtom))
         }
       })().catch(() => undefined)
     })
@@ -721,6 +881,16 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     const response = yield* next(e)
 
+    if (response.usage) {
+      const u = response.usage
+      await update($, historyPendingAtom, p => ({
+        ...p,
+        input: p.input + u.input_tokens + u.cache_creation_input_tokens,
+        cached: p.cached + u.cache_read_input_tokens,
+        output: p.output + u.output_tokens,
+      }))
+    }
+
     if (e.agentId === undefined && response.usage) {
       const usage = response.usage
       await update($, currentAtom, p =>
@@ -804,9 +974,11 @@ export const register: Register = on => {
           [...rows.filter(r => r.id !== id), { id, prompt: done, window }].slice(-MAX_ROWS),
         )
         await quietly(() => $.ui.place({ id }))
+        await update($, historyPendingAtom, p => ({ ...p, prompts: p.prompts + 1 }))
       }
     }
     await update($, currentAtom, () => null)
+    await syncHistory($)
 
     return result
   })
@@ -1013,6 +1185,16 @@ export const register: Register = on => {
     await quietly(() => refreshAll($))
 
     return result
+  })
+
+  // The last of the session's usage goes into the history before it closes.
+  on('session.end', async ($, e, next) => {
+    await quietly(async () => {
+      await refreshAll($)
+      await syncHistory($)
+    })
+
+    return next(e)
   })
 
   on('config.set', async ($, e, next) => {
@@ -1282,6 +1464,16 @@ export const register: Register = on => {
     const totalIn = totals.input + totals.cached
     const cacheLeft = cache !== null && cache.expiresAt !== null ? cache.expiresAt - now : null
 
+    const history = await read($, historyAtom)
+    const historyPending = await read($, historyPendingAtom)
+    const historyMetric = await read($, historyMetricAtom)
+    let project: string | null = null
+    try {
+      project = projectOf(await $.session.root())
+    } catch {
+      project = null
+    }
+
     const setConfig = async (key: string, value: string | boolean) => {
       try {
         const answer = await $.config.set({ key, value })
@@ -1418,6 +1610,143 @@ export const register: Register = on => {
               }`}
             </Text>
           ) : null}
+        </Box>
+      )
+    }
+
+    const historySection = () => {
+      const days = lastDays(now, 7)
+      const today = dayKey(now)
+      // What this session used since its last write, so today's bar is live.
+      const costRise =
+        costUsd !== null && historyPending.costMark !== null && costUsd >= historyPending.costMark
+          ? costUsd - historyPending.costMark
+          : 0
+      const unsaved: DayUsage = {
+        input: historyPending.input,
+        cached: historyPending.cached,
+        output: historyPending.output,
+        costUsd: historyPending.costUsd + costRise,
+        prompts: historyPending.prompts,
+      }
+      const dayRows = days.map(d => {
+        const saved = history[d.key] ?? {}
+        const row =
+          d.key === today && project !== null && !isEmptyDay(unsaved)
+            ? { ...saved, [project]: addDay(saved[project] ?? EMPTY_DAY, unsaved) }
+            : saved
+
+        return { ...d, row, total: Object.values(row).reduce((sum, u) => addDay(sum, u), EMPTY_DAY) }
+      })
+
+      const measure = (u: DayUsage) => (historyMetric === 'cost' ? u.costUsd : tokensOf(u))
+      const figure = (u: DayUsage) => (historyMetric === 'cost' ? `~${usd(u.costUsd)}` : compact(tokensOf(u)))
+      const byProject = new Map<string, DayUsage>()
+      for (const d of dayRows) {
+        for (const [p, u] of Object.entries(d.row)) byProject.set(p, addDay(byProject.get(p) ?? EMPTY_DAY, u))
+      }
+      const ranked = [...byProject.entries()]
+        .filter(([, u]) => !isEmptyDay(u))
+        .sort((a, b) => measure(b[1]) - measure(a[1]) || tokensOf(b[1]) - tokensOf(a[1]))
+      const paths = ranked.map(([p]) => p)
+      const top = ranked.slice(0, PROJECT_COLORS.length)
+      const rest = ranked.slice(PROJECT_COLORS.length)
+      const groups = [
+        ...top.map(([p, u], i) => ({
+          key: p,
+          name: projectName(p, paths),
+          color: PROJECT_COLORS[i] ?? 'inactive',
+          usage: u,
+          projects: [p],
+        })),
+        ...(rest.length > 0
+          ? [
+              {
+                key: 'others',
+                name: rest.length === 1 ? projectName(rest[0]?.[0] ?? '', paths) : `${rest.length} other projects`,
+                color: 'inactive' as Color,
+                usage: rest.reduce((sum, [, u]) => addDay(sum, u), EMPTY_DAY),
+                projects: rest.map(([p]) => p),
+              },
+            ]
+          : []),
+      ]
+      const week = ranked.reduce((sum, [, u]) => addDay(sum, u), EMPTY_DAY)
+      const max = Math.max(0, ...dayRows.map(d => measure(d.total)))
+      const valueWidth = 6
+      const barWidth = Math.max(6, cells - 6 - valueWidth - 2)
+
+      return (
+        <Box key="history" flexDirection="column" gap={1}>
+          {heading('HISTORY', 'last 7 days')}
+          {isEmptyDay(week) ? (
+            <Text dimColor italic>
+              Builds up as you work: every session and project, day by day
+            </Text>
+          ) : (
+            <Box flexDirection="column" gap={1}>
+              <Box key="days" flexDirection="column">
+                {dayRows.map(d => {
+                  const values = groups.map(g =>
+                    g.projects.reduce((n, p) => n + measure(d.row[p] ?? EMPTY_DAY), 0),
+                  )
+                  const segments = stackCells(values, max, barWidth)
+                  const isToday = d.key === today
+                  const isEmpty = isEmptyDay(d.total)
+
+                  return (
+                    <Box key={`day-${d.key}`} flexDirection="row" gap={1}>
+                      <Text mono dimColor={!isToday} bold={isToday}>
+                        {d.label.padEnd(6)}
+                      </Text>
+                      <Text mono tabular dimColor={isEmpty}>
+                        {(isEmpty ? '—' : figure(d.total)).padStart(valueWidth)}
+                      </Text>
+                      <Text mono>
+                        {groups.map((g, i) => (
+                          <Text key={g.key} color={g.color}>
+                            {'█'.repeat(segments[i] ?? 0)}
+                          </Text>
+                        ))}
+                      </Text>
+                    </Box>
+                  )
+                })}
+              </Box>
+              <Text size="footnote" tabular dimColor wrap="wrap">
+                {`7 days · ${compact(tokensOf(week))} tokens · ~${usd(week.costUsd)} · ${week.prompts} prompts`}
+              </Text>
+              <Box key="projects" flexDirection="column">
+                {groups.map(g => {
+                  const share = measure(week) > 0 ? (measure(g.usage) / measure(week)) * 100 : 0
+                  const shareLabel = share > 0 && share < 1 ? '<1%' : `${Math.round(share)}%`
+                  const isHere = project !== null && g.projects.includes(project)
+
+                  return (
+                    <Box key={`project-${g.key}`} flexDirection="row" gap={1}>
+                      <Text color={g.color}>■</Text>
+                      <Text bold={isHere} wrap="truncate-end">
+                        {g.name}
+                      </Text>
+                      <Text tabular dimColor wrap="truncate-end">
+                        {`${shareLabel} · ${compact(tokensOf(g.usage))} · ~${usd(g.usage.costUsd)}`}
+                      </Text>
+                    </Box>
+                  )
+                })}
+              </Box>
+              <Select
+                key="history-metric"
+                label="Bars show"
+                value={historyMetric}
+                options={[
+                  { value: 'tokens', label: 'Tokens' },
+                  { value: 'cost', label: 'Cost' },
+                ]}
+                onSelect={value => setHistoryMetric($, value === 'cost' ? 'cost' : 'tokens')}
+              />
+            </Box>
+          )}
         </Box>
       )
     }
@@ -1604,6 +1933,8 @@ export const register: Register = on => {
             })}
           </Box>
         ) : null}
+
+        {historySection()}
 
         <Box key="controls" flexDirection="column" gap={1}>
           {heading('AUTO-COMPACT')}

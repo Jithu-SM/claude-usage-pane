@@ -21,6 +21,9 @@ A Claude Code mod, `usage-band`, that adds a **Usage** pane beside the chat:
   - a single prompt costs more than $0.50, $1, $2 or $5 (default $1)
 
   Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. **Test alert** shows you how one looks and sounds.
+- **History:** a bar chart of the last 7 days, one bar per day, split into a colour for each project. It shows tokens or cost, and lists each project's share of the week with its tokens and cost. Every session adds what it uses, including its subagents and background work, so the chart covers all your sessions, not just the open one. A worktree counts as its repository.
+
+  The history is saved on your computer and kept for 60 days. It starts when you install this version, so earlier days stay empty.
 
 Each prompt also gets a dim line under its reply in the transcript, for example:
 

@@ -104,6 +104,9 @@ function engine(
   sounds: string[]
   notices: string[]
   stored: Map<string, unknown>
+  /** Writes another session makes just before this one's next conditional write. */
+  interlopers: (() => void)[]
+  where: { root: string }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -113,6 +116,9 @@ function engine(
   const sounds: string[] = []
   const notices: string[] = []
   const stored = new Map<string, unknown>()
+  const versions = new Map<string, number>()
+  const interlopers: (() => void)[] = []
+  const where = { root: '/Users/me/code/shop' }
   mock.clock(on, { now: Date.now() })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
@@ -129,12 +135,25 @@ function engine(
 
     return { value: { isSent: true, channel: 'auto' } } as never
   })
-  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.get', (_, e) =>
+    e.isVersioned ? { value: stored.get(e.key), version: versions.get(e.key) ?? 0 } : { value: stored.get(e.key) },
+  )
   on('store.set', (_, e) => {
+    if (e.ifVersion !== undefined) {
+      const interloper = interlopers.shift()
+      if (interloper !== undefined) {
+        interloper()
+        versions.set(e.key, (versions.get(e.key) ?? 0) + 1)
+      }
+      const version = versions.get(e.key) ?? 0
+      if (e.ifVersion !== version) return { value: { isSet: false, version } } as never
+    }
     stored.set(e.key, e.value)
+    versions.set(e.key, (versions.get(e.key) ?? 0) + 1)
 
-    return { value: undefined }
+    return { value: e.ifVersion !== undefined ? { isSet: true, version: versions.get(e.key) } : undefined } as never
   })
+  on('session.root', () => ({ value: where.root }))
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -212,8 +231,18 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where }
 }
+
+/** A local date as the history keys it, `daysAgo` days back. */
+function localDay(daysAgo = 0): string {
+  const now = new Date()
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 12)
+
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+type StoredHistory = { days: Record<string, Record<string, { input: number; cached: number; output: number; costUsd: number; prompts: number }>> }
 
 /** The engine's measurement after a reply, at `tokens` in a 400k window. */
 function measured(tokens: number, fiveHour = 5) {
@@ -587,6 +616,118 @@ for (const surface of SURFACES) {
     expect(toasts[1]).toContain('Test alert')
     expect(sounds.length).toBe(1)
     expect(notices).toEqual(['Test alert: this is how usage alerts look and sound'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: usage history keeps each day by project, merged across sessions`, async ($, on) => {
+    let cost = 3.2
+    const { stored, interlopers, where } = engine(on, () => 88_223, () => cost)
+    // A worktree counts as its repository.
+    where.root = '/Users/me/code/shop/.claude/worktrees/fix-cart'
+    stored.set('history', {
+      days: {
+        [localDay(1)]: {
+          '/Users/me/code/garden': { input: 50_000, cached: 900_000, output: 20_000, costUsd: 2.5, prompts: 4 },
+        },
+        [localDay(90)]: { '/Users/me/code/garden': { input: 1, cached: 0, output: 0, costUsd: 0, prompts: 1 } },
+      },
+    })
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    await $.turn.start({ text: 'add a cart', turnId: 't1' })
+    await step($, 't1', 0)
+    await step($, 't1', 1)
+    // Another session adds its own usage just as this one writes.
+    interlopers.push(() => {
+      const held = stored.get('history') as StoredHistory
+      stored.set('history', {
+        days: {
+          ...held.days,
+          [localDay(0)]: {
+            ...held.days[localDay(0)],
+            '/Users/me/code/garden': { input: 1_000, cached: 90_000, output: 9_000, costUsd: 0.4, prompts: 1 },
+          },
+        },
+      })
+    })
+    cost = 4.7
+    await $.turn.complete({
+      answer: 'done',
+      durationMs: 30_000,
+      isAborted: false,
+      turnId: 't1',
+      reason: 'answer',
+      usage: STEP_USAGE,
+    })
+
+    const days = (stored.get('history') as StoredHistory).days
+    const shop = days[localDay(0)]?.['/Users/me/code/shop']
+    expect(shop?.input).toBe(8_400) // 2 × (1.2k fresh + 3k cache writes)
+    expect(shop?.cached).toBe(620_000)
+    expect(shop?.output).toBe(2_600)
+    expect(shop?.prompts).toBe(1)
+    expect(Math.round((shop?.costUsd ?? 0) * 100)).toBe(150)
+    // The other session's write was kept, and days past 60 dropped.
+    expect(days[localDay(0)]?.['/Users/me/code/garden']?.cached).toBe(90_000)
+    expect(days[localDay(1)]?.['/Users/me/code/garden']?.prompts).toBe(4)
+    expect(days[localDay(90)]).toBeUndefined()
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    const history = (await ui.find({ key: 'history' }))?.text ?? ''
+    expect(history).toContain('Today')
+    expect(history).toContain('731k') // 631k here + 100k from the other session
+    expect(history).toContain('970k') // yesterday
+    expect(history).toContain('shop')
+    expect(history).toContain('garden')
+    expect(history).toContain('7 days · 1.7M tokens · ~$4.40 · 6 prompts')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the history chart switches to cost, and remembers it`, async ($, on) => {
+    let cost = 3.2
+    const { stored } = engine(on, () => 88_223, () => cost)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const mount = () =>
+      $.ui.mount({
+        plugin: 'usage-band',
+        surface,
+        component: 'Pane',
+        requestId: 'usage',
+        props: paneProps(),
+      } as never)
+
+    let ui = await mount()
+    expect((await ui.find({ key: 'history' }))?.text).toContain('Builds up as you work')
+    await ui.unmount()
+
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await step($, 't1', 0)
+    cost = 4.7
+    await $.turn.complete({
+      answer: 'done',
+      durationMs: 1000,
+      isAborted: false,
+      turnId: 't1',
+      reason: 'answer',
+      usage: STEP_USAGE,
+    })
+
+    ui = await mount()
+    let history = (await ui.find({ key: 'history' }))?.text ?? ''
+    expect(history).toContain('316k') // 1.2k + 3k + 310k + 1.3k
+    expect(history).toContain('100% · 316k · ~$1.50')
+    expect(history).toContain('1 prompts')
+
+    await ui.select({ key: 'history-metric', value: 'cost' } as never)
+    expect(stored.get('historyMetric')).toBe('cost')
+    history = (await ui.find({ key: 'history' }))?.text ?? ''
+    expect(history).toContain('~$1.50')
     await ui.unmount()
   })
 

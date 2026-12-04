@@ -97,6 +97,67 @@ export function cronLabel(schedule: string, recurring: boolean): string {
   return recurring ? `repeats ${schedule}` : schedule
 }
 
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+/** A moment's local date: "2026-12-04". */
+export function dayKey(ms: number): string {
+  const d = new Date(ms)
+
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+/** The `count` local dates ending today, oldest first, labelled "Thu 28" and "Today". */
+export function lastDays(now: number, count: number): { key: string; label: string }[] {
+  const today = new Date(now)
+
+  return Array.from({ length: count }, (_, i) => {
+    const offset = count - 1 - i
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset, 12)
+
+    return { key: dayKey(d.getTime()), label: offset === 0 ? 'Today' : `${DAYS[d.getDay()]} ${d.getDate()}` }
+  })
+}
+
+/** A session's folder as its project: a worktree under `.claude/worktrees/` counts as its repository. */
+export function projectOf(root: string): string {
+  const path = root.replace(/\\/g, '/').replace(/\/+$/, '')
+
+  return path.replace(/\/\.claude\/worktrees\/[^/]+$/, '') || root
+}
+
+/** A project folder's last part, or its last two where another project shares the name. */
+export function projectName(project: string, others: readonly string[] = []): string {
+  const lastOf = (path: string) => path.split('/').filter(p => p !== '')
+  const parts = lastOf(project)
+  const name = parts.at(-1) ?? 'Unknown'
+  const isShared = others.some(o => o !== project && lastOf(o).at(-1) === name)
+
+  return isShared && parts.length > 1 ? `${parts.at(-2)}/${name}` : name
+}
+
+/**
+ * Stacked bar cells: each value's share of `width` at `max`, rounded on the running total so the
+ * segments add up. A non-empty row always gets at least one cell.
+ */
+export function stackCells(values: readonly number[], max: number, width: number): number[] {
+  if (max <= 0) return values.map(() => 0)
+  let sum = 0
+  let end = 0
+  const cells = values.map(v => {
+    sum += Math.max(0, v)
+    const next = Math.min(width, Math.round((sum / max) * width))
+    const n = next - end
+    end = next
+
+    return n
+  })
+  if (end === 0 && sum > 0) cells[values.indexOf(Math.max(...values))] = 1
+
+  return cells
+}
+
 /** The first line of a model-written summary. */
 export function firstLine(text: string): string {
   return text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
