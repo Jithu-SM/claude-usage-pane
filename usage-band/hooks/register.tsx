@@ -10,6 +10,8 @@ import type {
 } from 'claude-code'
 
 import type {
+  AlertSettings,
+  AlertState,
   Background,
   BgAgent,
   BgTask,
@@ -65,6 +67,15 @@ const controlsAtom = atom(
 )
 const tickAtom = atom({ plugin: 'usage-band', key: 'tick' } as const, 0)
 const agentsAtom = atom({ plugin: 'usage-band', key: 'agents' } as const, [], { shape: 'agents-1' })
+const DEFAULT_ALERTS: AlertSettings = { context: 80, limit: 90, promptCost: 1, sound: true, notify: false }
+const alertSettingsAtom = atom({ plugin: 'usage-band', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
+  shape: 'alert-settings-1',
+})
+const alertStateAtom = atom(
+  { plugin: 'usage-band', key: 'alertState' } as const,
+  { contextFired: false, limitsFired: [], recent: [] },
+  { shape: 'alert-state-1' },
+)
 const backgroundAtom = atom(
   { plugin: 'usage-band', key: 'background' } as const,
   { tasks: [], wakeups: [] },
@@ -454,6 +465,106 @@ async function addWorkflowTokens($: EngineInterface, agentId: string, usage: Tur
   await patchTask($, workflow.id, t => ({ ...t, agentTokens: t.agentTokens + tokens }))
 }
 
+// ---------------------------------------------------------------------------
+// Alerts: a toast, a chime and, if chosen, a system notification
+
+const ALERT_SOUND = 'sounds/alert.wav'
+const ALERTS_KEPT = 5
+/** An alert re-arms once its figure drops this many points under the threshold. */
+const REARM_POINTS = 5
+
+/** Settings as saved, with anything missing or malformed set to its default. */
+function alertSettingsOf(value: unknown): AlertSettings {
+  const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const level = (x: unknown, fallback: number | null) =>
+    x === null ? null : typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : fallback
+
+  return {
+    context: level(v.context, DEFAULT_ALERTS.context),
+    limit: level(v.limit, DEFAULT_ALERTS.limit),
+    promptCost: level(v.promptCost, DEFAULT_ALERTS.promptCost),
+    sound: typeof v.sound === 'boolean' ? v.sound : DEFAULT_ALERTS.sound,
+    notify: typeof v.notify === 'boolean' ? v.notify : DEFAULT_ALERTS.notify,
+  }
+}
+
+async function raiseAlert($: EngineInterface, text: string, tone: 'warning' | 'error'): Promise<void> {
+  const settings = await read($, alertSettingsAtom)
+  const at = await $.clock.now()
+  $.ui.toast(`${tone === 'error' ? '⛔' : '⚠'} ${text}`, { timeoutMs: 8000 })
+  if (settings.sound) void $.audio.play({ asset: ALERT_SOUND }).catch(() => undefined)
+  if (settings.notify) void $.ui.notify(text, { title: 'Claude usage' }).catch(() => undefined)
+  await update($, alertStateAtom, s => ({ ...s, recent: [{ text, tone, at }, ...s.recent].slice(0, ALERTS_KEPT) }))
+}
+
+async function checkContext($: EngineInterface, fill: Fill): Promise<void> {
+  const threshold = (await read($, alertSettingsAtom)).context
+  const percent = fill.percent
+  if (threshold === null || percent === null) return
+  const state = await read($, alertStateAtom)
+
+  if (!state.contextFired && percent >= threshold) {
+    await update($, alertStateAtom, s => ({ ...s, contextFired: true }))
+    const compactPercent =
+      fill.compactAt !== null && fill.window > 0 ? Math.round((fill.compactAt / fill.window) * 100) : null
+    const tail =
+      compactPercent !== null ? ` · auto-compact at ${compactPercent}%` : ' · auto-compact is off, consider /compact'
+    await raiseAlert($, `Context ${percent}% full${tail}`, percent >= 90 ? 'error' : 'warning')
+  } else if (state.contextFired && percent < threshold - REARM_POINTS) {
+    await update($, alertStateAtom, s => ({ ...s, contextFired: false }))
+  }
+}
+
+async function checkLimits($: EngineInterface, limits: readonly Limit[]): Promise<void> {
+  const threshold = (await read($, alertSettingsAtom)).limit
+  if (threshold === null || limits.length === 0) return
+  const state = await read($, alertStateAtom)
+  const fired = new Set(state.limitsFired)
+  const crossed: Limit[] = []
+  for (const l of limits) {
+    if (!fired.has(l.kind) && l.percentUsed >= threshold) {
+      fired.add(l.kind)
+      crossed.push(l)
+    } else if (fired.has(l.kind) && l.percentUsed < threshold - REARM_POINTS) {
+      fired.delete(l.kind)
+    }
+  }
+  const limitsFired = [...fired].sort()
+  if (limitsFired.join() !== [...state.limitsFired].sort().join()) {
+    await update($, alertStateAtom, s => ({ ...s, limitsFired }))
+  }
+
+  const now = await $.clock.now()
+  for (const l of crossed) {
+    const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
+    const tail = Number.isFinite(resetsIn) && resetsIn > 0 ? ` · resets in ${duration(resetsIn)}` : ''
+    await raiseAlert($, `${limitLabel(l.kind)} limit ${l.percentUsed}% used${tail}`, l.percentUsed >= 95 ? 'error' : 'warning')
+  }
+}
+
+async function checkPromptCost($: EngineInterface, done: PromptUsage): Promise<void> {
+  const threshold = (await read($, alertSettingsAtom)).promptCost
+  const cost = done.costUsd
+  if (threshold === null || cost === null || cost < threshold) return
+  await raiseAlert(
+    $,
+    `That prompt cost ${promptCost(cost)} · ${compact(inputOf(done))} in / ${compact(done.output)} out`,
+    cost >= threshold * 3 ? 'error' : 'warning',
+  )
+}
+
+/** Saves a change to the alert settings, re-arming the alerts whose threshold moved. */
+async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): Promise<void> {
+  const settings = { ...(await read($, alertSettingsAtom)), ...change }
+  await update($, alertSettingsAtom, () => settings)
+  await update($, alertStateAtom, s => ({
+    ...s,
+    contextFired: 'context' in change ? false : s.contextFired,
+    limitsFired: 'limit' in change ? [] : s.limitsFired,
+  }))
+  await quietly(() => $.store.set('alerts', settings))
+}
+
 export const register: Register = on => {
   /** The main-loop reply that is handling task notices, and whose. */
   let handling: { turnId: string; ids: string[] } | null = null
@@ -468,6 +579,10 @@ export const register: Register = on => {
     )
     void openPane($).catch(() => undefined)
 
+    await quietly(async () => {
+      const saved = alertSettingsOf(await $.store.get('alerts'))
+      await update($, alertSettingsAtom, () => saved)
+    })
     await quietly(() => refreshAll($))
     await quietly(() => refreshControls($))
     await quietly(async () => {
@@ -572,6 +687,10 @@ export const register: Register = on => {
     if (e.cost) await update($, costAtom, () => e.cost?.usd ?? null)
     await update($, cacheAtom, () => cacheOf(e))
 
+    const fill = await read($, fillAtom)
+    if (fill !== null) await quietly(() => checkContext($, fill))
+    if (e.rateLimits.length > 0) await quietly(() => checkLimits($, limitsOf(e)))
+
     return next(e)
   })
 
@@ -626,7 +745,10 @@ export const register: Register = on => {
     const now = await $.clock.now()
     let contextEnd: number | null = null
     await quietly(async () => {
-      contextEnd = (await refreshAll($)).tokens
+      const fill = await refreshAll($)
+      contextEnd = fill.tokens
+      await checkContext($, fill)
+      await checkLimits($, await read($, limitsAtom))
     })
 
     const running = await read($, currentAtom)
@@ -651,6 +773,7 @@ export const register: Register = on => {
         costUsd,
       }
       await update($, lastAtom, () => done)
+      await quietly(() => checkPromptCost($, done))
       if (handling !== null && handling.turnId === done.turnId) {
         const share = 1 / handling.ids.length
         for (const id of handling.ids) {
@@ -1055,6 +1178,8 @@ export const register: Register = on => {
     const agents = await read($, agentsAtom)
     const background = await read($, backgroundAtom)
     const running = runningCount(agents, background)
+    const alertSettings = await read($, alertSettingsAtom)
+    const alertState = await read($, alertStateAtom)
 
     const percent = fill?.percent ?? 0
     const compactPercent =
@@ -1297,6 +1422,75 @@ export const register: Register = on => {
       )
     }
 
+    const levelOptions = (values: readonly number[], label: (n: number) => string) => [
+      { value: 'off', label: 'Off' },
+      ...values.map(n => ({ value: String(n), label: label(n) })),
+    ]
+    const levelOf = (value: string) => (value === 'off' ? null : Number(value))
+    const onOff = [
+      { value: 'on', label: 'On' },
+      { value: 'off', label: 'Off' },
+    ]
+
+    const alertsSection = () => (
+      <Box key="alerts" flexDirection="column" gap={1}>
+        {heading('ALERTS', alertState.recent.length > 0 ? `${alertState.recent.length} this session` : undefined)}
+        <Select
+          key="alert-context"
+          label="Context fills past"
+          value={alertSettings.context === null ? 'off' : String(alertSettings.context)}
+          options={levelOptions([70, 80, 90], n => `${n}%`)}
+          onSelect={value => saveAlerts($, { context: levelOf(value) })}
+        />
+        <Select
+          key="alert-limit"
+          label="Plan limit passes"
+          value={alertSettings.limit === null ? 'off' : String(alertSettings.limit)}
+          options={levelOptions([75, 90, 95], n => `${n}%`)}
+          onSelect={value => saveAlerts($, { limit: levelOf(value) })}
+        />
+        <Select
+          key="alert-cost"
+          label="A prompt costs over"
+          value={alertSettings.promptCost === null ? 'off' : String(alertSettings.promptCost)}
+          options={levelOptions([0.5, 1, 2, 5], n => usd(n))}
+          onSelect={value => saveAlerts($, { promptCost: levelOf(value) })}
+        />
+        <Box flexDirection="row" gap={2}>
+          <Select
+            key="alert-sound"
+            label="Sound"
+            value={alertSettings.sound ? 'on' : 'off'}
+            options={onOff}
+            onSelect={value => saveAlerts($, { sound: value === 'on' })}
+          />
+          <Select
+            key="alert-notify"
+            label="System notification"
+            value={alertSettings.notify ? 'on' : 'off'}
+            options={onOff}
+            onSelect={value => saveAlerts($, { notify: value === 'on' })}
+          />
+        </Box>
+        {alertState.recent.length > 0 ? (
+          <Box key="recent-alerts" flexDirection="column">
+            {alertState.recent.slice(0, 3).map(a => (
+              <Text key={`alert-${a.at}`} size="footnote" wrap="truncate-end">
+                <Text color={a.tone}>{a.tone === 'error' ? '⛔ ' : '⚠ '}</Text>
+                <Text dimColor>{`${a.text} · ${duration(now - a.at)} ago`}</Text>
+              </Text>
+            ))}
+          </Box>
+        ) : null}
+        <Button
+          key="alert-test"
+          label="Test alert"
+          variant="secondary"
+          onPress={() => raiseAlert($, 'Test alert: this is how usage alerts look and sound', 'warning')}
+        />
+      </Box>
+    )
+
     return (
       <Box flexDirection="column" gap={1}>
         <Box key="context" flexDirection="column">
@@ -1451,6 +1645,8 @@ export const register: Register = on => {
             onPress={() => (isRunning ? $.ui.toast('Wait for the prompt to finish') : compactNow())}
           />
         </Box>
+
+        {alertsSection()}
       </Box>
     )
   })

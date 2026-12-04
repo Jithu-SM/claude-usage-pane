@@ -132,6 +132,30 @@ export type Wakeup = {
 
 export type Background = { tasks: BgTask[]; wakeups: Wakeup[] }
 
+/** When to raise a usage alert; saved across sessions. null turns that alert off. */
+export type AlertSettings = {
+  /** Context fill, in percent. */
+  context: number | null
+  /** A plan limit's share used, in percent. */
+  limit: number | null
+  /** One prompt's cost estimate, in USD. */
+  promptCost: number | null
+  /** Play a chime with each alert. */
+  sound: boolean
+  /** Also raise a system notification. */
+  notify: boolean
+}
+
+export type RaisedAlert = { text: string; tone: 'warning' | 'error'; at: number }
+
+/** Which alerts have fired this session; each re-arms once its figure drops back. */
+export type AlertState = {
+  contextFired: boolean
+  /** The plan limits (five_hour, seven_day, ...) already alerted. */
+  limitsFired: string[]
+  recent: RaisedAlert[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-band': {
@@ -142,6 +166,8 @@ declare module 'claude-code' {
       promptRows: Shaped<PromptRow[]>
       agents: Shaped<BgAgent[]>
       background: Shaped<Background>
+      alertSettings: Shaped<AlertSettings>
+      alertState: Shaped<AlertState>
       totals: Shaped<Totals>
       costUsd: number | null
       cache: Shaped<Cache | null>

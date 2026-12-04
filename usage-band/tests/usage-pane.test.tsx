@@ -100,12 +100,41 @@ function engine(
   panes: { opens: number; closes: number; isOpen: boolean }
   places: string[]
   agents: AgentInfo[]
+  toasts: string[]
+  sounds: string[]
+  notices: string[]
+  stored: Map<string, unknown>
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
   const places: string[] = []
   const agents: AgentInfo[] = []
+  const toasts: string[] = []
+  const sounds: string[] = []
+  const notices: string[] = []
+  const stored = new Map<string, unknown>()
   mock.clock(on, { now: Date.now() })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('audio.play', (_, e) => {
+    sounds.push((e.clip as { asset: string }).asset)
+
+    return { value: undefined }
+  })
+  on('ui.notify', (_, e) => {
+    notices.push(e.text)
+
+    return { value: { isSent: true, channel: 'auto' } } as never
+  })
+  on('store.get', (_, e) => ({ value: stored.get(e.key) }))
+  on('store.set', (_, e) => {
+    stored.set(e.key, e.value)
+
+    return { value: undefined }
+  })
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -183,7 +212,19 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored }
+}
+
+/** The engine's measurement after a reply, at `tokens` in a 400k window. */
+function measured(tokens: number, fiveHour = 5) {
+  return {
+    ...usage(tokens),
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: fiveHour, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+      { kind: 'seven_day', percentUsed: 31 },
+    ],
+    changed: ['context'],
+  } as never
 }
 
 async function step($: Engine, turnId: string, index: number) {
@@ -470,6 +511,82 @@ for (const surface of SURFACES) {
     expect(section).toContain('output ≈3.1k tokens')
     expect(section).toContain('reply 314k in / 1.3k out')
     expect(section).toContain('~$0.05')
+    await ui.unmount()
+  })
+
+  test(`${surface}: context and limit alerts fire once, then re-arm`, async ($, on) => {
+    const { toasts, sounds } = engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    expect(toasts).toEqual([])
+
+    await $.session.measure(measured(330_000))
+    expect(toasts).toEqual(['⚠ Context 83% full · auto-compact at 92%'])
+    expect(sounds).toEqual(['sounds/alert.wav'])
+
+    await $.session.measure(measured(336_000))
+    expect(toasts.length).toBe(1)
+
+    await $.session.measure(measured(240_000))
+    await $.session.measure(measured(370_000))
+    expect(toasts[1]).toBe('⛔ Context 93% full · auto-compact at 92%')
+
+    await $.session.measure(measured(240_000, 91))
+    expect(toasts[2]).toContain('⚠ 5-hour limit 91% used · resets in')
+    await $.session.measure(measured(240_000, 92))
+    expect(toasts.length).toBe(3)
+  })
+
+  test(`${surface}: a costly prompt raises an alert`, async ($, on) => {
+    let cost = 3.2
+    const { toasts } = engine(on, () => 88_223, () => cost)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    await $.turn.start({ text: 'refactor everything', turnId: 't9' })
+    await step($, 't9', 0)
+    await step($, 't9', 1)
+    cost = 4.7
+    await $.turn.complete({
+      answer: 'done',
+      durationMs: 60_000,
+      isAborted: false,
+      turnId: 't9',
+      reason: 'answer',
+      usage: STEP_USAGE,
+    })
+    expect(toasts).toContain('⚠ That prompt cost ~$1.50 · 628k in / 2.6k out')
+  })
+
+  test(`${surface}: alert settings are saved, and the test button alerts`, async ($, on) => {
+    const { toasts, sounds, notices, stored } = engine(on, () => 88_223)
+    stored.set('alerts', { context: 70, limit: 90, promptCost: 1, sound: true, notify: false })
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    // The saved 70% threshold was loaded.
+    await $.session.measure(measured(290_000))
+    expect(toasts).toEqual(['⚠ Context 73% full · auto-compact at 92%'])
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    expect((await ui.find({ key: 'alerts' }))?.text).toContain('Context 73% full')
+
+    await ui.select({ key: 'alert-context', value: 'off' } as never)
+    await ui.select({ key: 'alert-sound', value: 'off' } as never)
+    await ui.select({ key: 'alert-notify', value: 'on' } as never)
+    expect(stored.get('alerts')).toEqual({ context: null, limit: 90, promptCost: 1, sound: false, notify: true })
+
+    await $.session.measure(measured(240_000))
+    await $.session.measure(measured(380_000))
+    expect(toasts.length).toBe(1)
+
+    await ui.press({ key: 'alert-test' })
+    expect(toasts[1]).toContain('Test alert')
+    expect(sounds.length).toBe(1)
+    expect(notices).toEqual(['Test alert: this is how usage alerts look and sound'])
     await ui.unmount()
   })
 

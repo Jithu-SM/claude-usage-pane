@@ -15,6 +15,12 @@ A Claude Code mod, `usage-band`, that adds a **Usage** pane beside the chat:
 - **Session:** total tokens, an API-price cost estimate, and prompt-cache status.
 - **Plan limits:** 5-hour and weekly usage with reset times.
 - **Auto-compact:** turn it on or off, choose the compaction window, or compact now.
+- **Alerts:** a pop-up and a short chime when something passes a level you choose:
+  - context fills past 70, 80 or 90% (default 80%), with where auto-compact will kick in
+  - a 5-hour or weekly plan limit passes 75, 90 or 95% (default 90%), with when it resets
+  - a single prompt costs more than $0.50, $1, $2 or $5 (default $1)
+
+  Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. **Test alert** shows you how one looks and sounds.
 
 Each prompt also gets a dim line under its reply in the transcript, for example:
 
