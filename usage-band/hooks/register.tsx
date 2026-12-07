@@ -24,6 +24,7 @@ import type {
   History,
   HistoryMetric,
   Limit,
+  LimitTrack,
   PromptRow,
   PromptUsage,
   Wakeup,
@@ -46,6 +47,7 @@ import {
   windowLabel,
   type Tone,
 } from './format'
+import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
 
 /** A built-in tool's structured result, as this build declares it. */
 type ToolOut<N extends keyof BuiltinToolResults> = BuiltinToolResults[N] | undefined
@@ -57,6 +59,7 @@ const MAX_ROWS = 300
 
 const fillAtom = atom({ plugin: 'usage-band', key: 'fill' } as const, null, { shape: 'fill-1' })
 const limitsAtom = atom({ plugin: 'usage-band', key: 'planLimits' } as const, [], { shape: 'limits-1' })
+const limitTracksAtom = atom({ plugin: 'usage-band', key: 'limitTracks' } as const, {}, { shape: 'limit-tracks-1' })
 const currentAtom = atom({ plugin: 'usage-band', key: 'current' } as const, null, { shape: 'prompt-2' })
 const lastAtom = atom({ plugin: 'usage-band', key: 'last' } as const, null, { shape: 'prompt-2' })
 const rowsAtom = atom({ plugin: 'usage-band', key: 'promptRows' } as const, [], { shape: 'rows-1' })
@@ -75,9 +78,16 @@ const controlsAtom = atom(
 )
 const tickAtom = atom({ plugin: 'usage-band', key: 'tick' } as const, 0)
 const agentsAtom = atom({ plugin: 'usage-band', key: 'agents' } as const, [], { shape: 'agents-1' })
-const DEFAULT_ALERTS: AlertSettings = { context: 80, limit: 90, promptCost: 1, sound: true, notify: false }
+const DEFAULT_ALERTS: AlertSettings = {
+  context: 80,
+  limit: 90,
+  promptCost: 1,
+  forecast: 60,
+  sound: true,
+  notify: false,
+}
 const alertSettingsAtom = atom({ plugin: 'usage-band', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
-  shape: 'alert-settings-1',
+  shape: 'alert-settings-2',
 })
 const alertStateAtom = atom(
   { plugin: 'usage-band', key: 'alertState' } as const,
@@ -172,7 +182,7 @@ async function refreshAll($: EngineInterface): Promise<Fill> {
 
   await update($, fillAtom, () => fill)
   const limits = limitsOf(usage)
-  if (limits.length > 0) await update($, limitsAtom, () => limits)
+  if (limits.length > 0) await setLimits($, limits)
   await update($, costAtom, () => usage.cost?.usd ?? null)
   await update($, cacheAtom, () => cacheOf(usage))
 
@@ -506,6 +516,7 @@ function alertSettingsOf(value: unknown): AlertSettings {
     context: level(v.context, DEFAULT_ALERTS.context),
     limit: level(v.limit, DEFAULT_ALERTS.limit),
     promptCost: level(v.promptCost, DEFAULT_ALERTS.promptCost),
+    forecast: level(v.forecast, DEFAULT_ALERTS.forecast),
     sound: typeof v.sound === 'boolean' ? v.sound : DEFAULT_ALERTS.sound,
     notify: typeof v.notify === 'boolean' ? v.notify : DEFAULT_ALERTS.notify,
   }
@@ -558,10 +569,56 @@ async function checkLimits($: EngineInterface, limits: readonly Limit[]): Promis
   }
 
   const now = await $.clock.now()
+  const tracks = await read($, limitTracksAtom)
   for (const l of crossed) {
     const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
-    const tail = Number.isFinite(resetsIn) && resetsIn > 0 ? ` · resets in ${duration(resetsIn)}` : ''
+    const forecast = forecastOf(l, tracks[l.kind], now)
+    const tail = [
+      Number.isFinite(resetsIn) && resetsIn > 0 ? ` · resets in ${duration(resetsIn)}` : '',
+      forecast?.fullIn != null ? ` · at this pace it runs out in about ${aboutDuration(forecast.fullIn)}` : '',
+    ].join('')
     await raiseAlert($, `${limitLabel(l.kind)} limit ${l.percentUsed}% used${tail}`, l.percentUsed >= 95 ? 'error' : 'warning')
+  }
+}
+
+/** Saves the plan limits and adds each reading to its window's track. */
+async function setLimits($: EngineInterface, limits: readonly Limit[]): Promise<void> {
+  const now = await $.clock.now()
+  await update($, limitsAtom, () => [...limits])
+  await update($, limitTracksAtom, tracks => {
+    const next: Record<string, LimitTrack> = { ...tracks }
+    for (const l of limits) next[l.kind] = trackReading(tracks[l.kind], l, now)
+
+    return next
+  })
+}
+
+/** Minutes out a forecast must come within before the alert re-arms: twice the setting. */
+const FORECAST_REARM = 2
+
+/**
+ * Alerts once per window when, at this pace, a limit runs out within the set time. A limit
+ * already past the plan limit alert's level is left to that alert, which carries the forecast.
+ */
+async function checkForecast($: EngineInterface, limits: readonly Limit[]): Promise<void> {
+  const settings = await read($, alertSettingsAtom)
+  const within = settings.forecast
+  if (within === null || limits.length === 0) return
+  const now = await $.clock.now()
+  const tracks = await read($, limitTracksAtom)
+  for (const l of limits) {
+    const track = tracks[l.kind]
+    if (track === undefined) continue
+    const forecast = forecastOf(l, track, now)
+    const fullIn = forecast?.fullIn ?? null
+    const isCovered = settings.limit !== null && l.percentUsed >= settings.limit
+    if (!track.forecastAlerted && forecast !== null && fullIn !== null && fullIn <= within * 60_000 && !isCovered) {
+      await update($, limitTracksAtom, t => ({ ...t, [l.kind]: { ...(t[l.kind] ?? track), forecastAlerted: true } }))
+      const resetsIn = forecast.resetsIn !== null ? ` · resets in ${aboutDuration(forecast.resetsIn)}` : ''
+      await raiseAlert($, `${forecastText(l.kind, forecast) ?? ''}${resetsIn}`, forecastTone(forecast) ?? 'warning')
+    } else if (track.forecastAlerted && (fullIn === null || fullIn > within * 60_000 * FORECAST_REARM)) {
+      await update($, limitTracksAtom, t => ({ ...t, [l.kind]: { ...(t[l.kind] ?? track), forecastAlerted: false } }))
+    }
   }
 }
 
@@ -585,6 +642,11 @@ async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): P
     contextFired: 'context' in change ? false : s.contextFired,
     limitsFired: 'limit' in change ? [] : s.limitsFired,
   }))
+  if ('forecast' in change) {
+    await update($, limitTracksAtom, tracks =>
+      Object.fromEntries(Object.entries(tracks).map(([kind, t]) => [kind, { ...t, forecastAlerted: false }])),
+    )
+  }
   await quietly(() => $.store.set('alerts', settings))
 }
 
@@ -843,13 +905,16 @@ export const register: Register = on => {
       compactAt: previous?.compactAt ?? null,
       categories: previous?.categories ?? [],
     }))
-    if (e.rateLimits.length > 0) await update($, limitsAtom, () => limitsOf(e))
+    if (e.rateLimits.length > 0) await setLimits($, limitsOf(e))
     if (e.cost) await update($, costAtom, () => e.cost?.usd ?? null)
     await update($, cacheAtom, () => cacheOf(e))
 
     const fill = await read($, fillAtom)
     if (fill !== null) await quietly(() => checkContext($, fill))
-    if (e.rateLimits.length > 0) await quietly(() => checkLimits($, limitsOf(e)))
+    if (e.rateLimits.length > 0) {
+      await quietly(() => checkLimits($, limitsOf(e)))
+      await quietly(() => checkForecast($, limitsOf(e)))
+    }
 
     return next(e)
   })
@@ -919,6 +984,7 @@ export const register: Register = on => {
       contextEnd = fill.tokens
       await checkContext($, fill)
       await checkLimits($, await read($, limitsAtom))
+      await checkForecast($, await read($, limitsAtom))
     })
 
     const running = await read($, currentAtom)
@@ -1350,6 +1416,7 @@ export const register: Register = on => {
 
     const fill = await read($, fillAtom)
     const limits = await read($, limitsAtom)
+    const limitTracks = await read($, limitTracksAtom)
     const current = await read($, currentAtom)
     const last = await read($, lastAtom)
     const totals = await read($, totalsAtom)
@@ -1374,6 +1441,7 @@ export const register: Register = on => {
         : toneOf(percent, 75, 90)
     const accent: Color = contextTone ?? 'claude'
     const limitTones = limits.map(l => toneOf(l.percentUsed, 75, 90))
+    const forecasts = limits.map(l => forecastOf(l, limitTracks[l.kind], now))
 
     const bar = (p: number, cells: number, color: Color, markerAt: number | null = null) => {
       const parts = barParts(p, cells, markerAt)
@@ -1435,11 +1503,18 @@ export const register: Register = on => {
               {`${running} running in background`}
             </Text>
           ) : null}
-          {limits.map(l => (
-            <Text key={l.kind} tabular dimColor>
-              {`${limitLabel(l.kind)} ${l.percentUsed}%`}
-            </Text>
-          ))}
+          {limits.map((l, i) => {
+            const forecast = forecasts[i] ?? null
+
+            return (
+              <Text key={l.kind} tabular>
+                <Text dimColor>{`${limitLabel(l.kind)} ${l.percentUsed}%`}</Text>
+                {forecast !== null && forecast.fullIn !== null ? (
+                  <Text color={forecastTone(forecast)}>{` · runs out in ~${aboutDuration(forecast.fullIn)}`}</Text>
+                ) : null}
+              </Text>
+            )
+          })}
         </Box>
       )
     }
@@ -1779,6 +1854,13 @@ export const register: Register = on => {
           onSelect={value => saveAlerts($, { limit: levelOf(value) })}
         />
         <Select
+          key="alert-forecast"
+          label="A limit runs out within"
+          value={alertSettings.forecast === null ? 'off' : String(alertSettings.forecast)}
+          options={levelOptions([30, 60, 120], n => (n < 60 ? `${n} min` : `${n / 60} hour${n > 60 ? 's' : ''}`))}
+          onSelect={value => saveAlerts($, { forecast: levelOf(value) })}
+        />
+        <Select
           key="alert-cost"
           label="A prompt costs over"
           value={alertSettings.promptCost === null ? 'off' : String(alertSettings.promptCost)}
@@ -1913,6 +1995,8 @@ export const register: Register = on => {
             {limits.map((l, i) => {
               const tone = limitTones[i]
               const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
+              const forecast = forecasts[i]
+              const forecastLine = forecast != null ? forecastText(l.kind, forecast) : null
 
               return (
                 <Box key={l.kind} flexDirection="column">
@@ -1927,6 +2011,18 @@ export const register: Register = on => {
                     <Text size="footnote" dimColor>
                       {`        resets in ${duration(resetsIn)}`}
                     </Text>
+                  ) : null}
+                  {forecastLine !== null && forecast !== null && forecast !== undefined ? (
+                    <Box key={`forecast-${l.kind}`} marginLeft={8}>
+                      <Text
+                        size="footnote"
+                        wrap="wrap"
+                        color={forecastTone(forecast)}
+                        dimColor={forecast.fullIn === null}
+                      >
+                        {forecastLine}
+                      </Text>
+                    </Box>
                   ) : null}
                 </Box>
               )

@@ -18,6 +18,16 @@ export type Fill = {
 /** One plan rate-limit window: `five_hour`, `seven_day`, ... */
 export type Limit = { kind: string; percentUsed: number; resetsAt: string | null }
 
+/** One plan window's readings, kept to work out the pace it's being used at. */
+export type LimitTrack = {
+  /** When the window resets, in ms; a reset that moves means a new window. */
+  resetsAt: number | null
+  /** Each time the share used moved, oldest first. */
+  samples: { at: number; percent: number }[]
+  /** The forecast alert has fired for this window. */
+  forecastAlerted: boolean
+}
+
 /** What one prompt on the main conversation used, live while it runs. */
 export type PromptUsage = {
   turnId: string
@@ -140,6 +150,8 @@ export type AlertSettings = {
   limit: number | null
   /** One prompt's cost estimate, in USD. */
   promptCost: number | null
+  /** Minutes before a plan limit runs out, at the current pace. */
+  forecast: number | null
   /** Play a chime with each alert. */
   sound: boolean
   /** Also raise a system notification. */
@@ -181,6 +193,7 @@ declare module 'claude-code' {
       historyMetric: HistoryMetric
       fill: Shaped<Fill | null>
       planLimits: Shaped<Limit[]>
+      limitTracks: Shaped<Record<string, LimitTrack>>
       current: Shaped<PromptUsage | null>
       last: Shaped<PromptUsage | null>
       promptRows: Shaped<PromptRow[]>

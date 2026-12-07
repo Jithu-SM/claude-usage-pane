@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.9.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.10.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
@@ -24,7 +24,13 @@ Its sections, from top to bottom:
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
 - **Session:** total tokens, a cost estimate at API prices, and prompt-cache status.
-- **Plan limits:** 5-hour and weekly usage with reset times.
+- **Plan limits:** 5-hour and weekly usage with reset times, and a forecast of where your pace takes each one, for example:
+
+  ```text
+  At this pace you'll hit the 5-hour limit in about 1h 20m
+  ```
+
+  When you'd stay under, it says roughly where you'll be at the reset instead. "This pace" is how fast the limit rose over the last hour (the last day for the weekly limit). Until a session has watched long enough, it's the average since the window opened. The minimized pane shows the time left too.
 - **History:** a bar chart of the last 7 days, one bar per day, split into a colour for each project.
   - **Bars show** switches the bars between tokens and cost.
   - A list gives each project's share of the week, with its tokens and cost.
@@ -37,6 +43,7 @@ Its sections, from top to bottom:
   - context fills past 70, 80 or 90% (default 80%), with where auto-compact will kick in
   - a 5-hour or weekly plan limit passes 75, 90 or 95% (default 90%), with when it resets
   - a single prompt costs more than $0.50, $1, $2 or $5 (default $1)
+  - at this pace a plan limit will run out within 30 minutes, 1 hour or 2 hours (default 1 hour)
 
   Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. **Test alert** shows you how one looks and sounds.
 

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
+import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 const SURFACES = ['terminal', 'desktop'] as const
@@ -107,6 +107,7 @@ function engine(
   /** Writes another session makes just before this one's next conditional write. */
   interlopers: (() => void)[]
   where: { root: string }
+  clock: MockClock
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -119,7 +120,7 @@ function engine(
   const versions = new Map<string, number>()
   const interlopers: (() => void)[] = []
   const where = { root: '/Users/me/code/shop' }
-  mock.clock(on, { now: Date.now() })
+  const clock = mock.clock(on, { now: Date.now() })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
@@ -231,7 +232,18 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock }
+}
+
+const MINUTE = 60_000
+
+/** A measurement with only the 5-hour limit, at `percent`, resetting at `resetsAt`. */
+function limitReading(percent: number, resetsAt: number) {
+  return {
+    ...usage(88_223),
+    rateLimits: [{ kind: 'five_hour', percentUsed: percent, resetsAt: new Date(resetsAt).toISOString() }],
+    changed: ['context'],
+  } as never
 }
 
 /** A local date as the history keys it, `daysAgo` days back. */
@@ -606,7 +618,15 @@ for (const surface of SURFACES) {
     await ui.select({ key: 'alert-context', value: 'off' } as never)
     await ui.select({ key: 'alert-sound', value: 'off' } as never)
     await ui.select({ key: 'alert-notify', value: 'on' } as never)
-    expect(stored.get('alerts')).toEqual({ context: null, limit: 90, promptCost: 1, sound: false, notify: true })
+    await ui.select({ key: 'alert-forecast', value: '30' } as never)
+    expect(stored.get('alerts')).toEqual({
+      context: null,
+      limit: 90,
+      promptCost: 1,
+      forecast: 30,
+      sound: false,
+      notify: true,
+    })
 
     await $.session.measure(measured(240_000))
     await $.session.measure(measured(380_000))
@@ -729,6 +749,65 @@ for (const surface of SURFACES) {
     history = (await ui.find({ key: 'history' }))?.text ?? ''
     expect(history).toContain('~$1.50')
     await ui.unmount()
+  })
+
+  test(`${surface}: each plan limit forecasts where this pace takes it`, async ($, on) => {
+    const { clock, toasts } = engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    // A later window than the session's first reading, so these readings start their own.
+    const resetsAt = clock.now() + 150 * MINUTE
+    const mount = (placement: 'dock' | 'widget' = 'dock') =>
+      $.ui.mount({
+        plugin: 'usage-band',
+        surface,
+        component: 'Pane',
+        requestId: 'usage',
+        props: paneProps(placement),
+      } as never)
+
+    // One reading: the window opened 2½ hours ago and stands at 10%, so 4% an hour so far.
+    await $.session.measure(limitReading(10, resetsAt))
+    let ui = await mount()
+    expect((await ui.find({ key: 'limits' }))?.text).toContain(
+      "At this pace you'll stay under it: about 20% by the reset",
+    )
+    await ui.unmount()
+
+    // 15 points in the next 20 minutes: 75 left at 0.75 a minute.
+    await clock.advance(20 * MINUTE)
+    await $.session.measure(limitReading(25, resetsAt))
+    ui = await mount()
+    expect((await ui.find({ key: 'limits' }))?.text).toContain(
+      "At this pace you'll hit the 5-hour limit in about 1h 40m",
+    )
+    await ui.unmount()
+    ui = await mount('widget')
+    expect(JSON.stringify(await ui.drawn())).toContain(' · runs out in ~1h 40m')
+    await ui.unmount()
+    // Further off than the alert's hour.
+    expect(toasts).toEqual([])
+  })
+
+  test(`${surface}: the forecast alert fires once when a limit will soon run out`, async ($, on) => {
+    const { clock, toasts } = engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const resetsAt = clock.now() + 120 * MINUTE // a later window than the first reading's
+
+    await $.session.measure(limitReading(70, resetsAt))
+    await clock.advance(10 * MINUTE)
+    await $.session.measure(limitReading(80, resetsAt))
+    expect(toasts).toEqual(["⛔ At this pace you'll hit the 5-hour limit in about 20m · resets in 1h 50m"])
+
+    await clock.advance(2 * MINUTE)
+    await $.session.measure(limitReading(82, resetsAt))
+    expect(toasts.length).toBe(1)
+
+    // Past the plan limit alert's 90%, that alert carries the forecast instead.
+    await clock.advance(MINUTE)
+    await $.session.measure(limitReading(91, resetsAt))
+    expect(toasts.length).toBe(2)
+    expect(toasts[1]).toContain('5-hour limit 91% used · resets in')
+    expect(toasts[1]).toContain('at this pace it runs out in about 6m')
   })
 
   test(`${surface}: the controls change auto-compact and its window`, async ($, on) => {

@@ -2,6 +2,17 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.10.0] - 2026-12-07
+
+### Added
+
+- **Limit forecast** under each plan limit in the pane, for example "At this pace you'll hit the 5-hour limit in about 1h 20m". When you'd stay under, it says roughly where you'll be at the reset.
+  - The pace is how fast the limit rose over the last hour, or the last day for the weekly limit.
+  - Until a session has watched long enough, the pace is the average since the window opened.
+- The minimized pane shows how long until a limit runs out.
+- A forecast alert, set in the Alerts section: it warns once per window when, at this pace, a limit will run out within 30 minutes, 1 hour or 2 hours (default 1 hour).
+- The plan limit alert now says when the limit will run out at this pace.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added
@@ -85,6 +96,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.10.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.6.1...v0.7.0
