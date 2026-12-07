@@ -185,12 +185,17 @@ export type HistoryPending = DayUsage & {
 /** What the history chart's bars measure. */
 export type HistoryMetric = 'tokens' | 'cost'
 
+/** The pane's tabs: live figures, the 7-day history, and settings. */
+export type PaneTab = 'now' | 'history' | 'settings'
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-band': {
       history: Shaped<History>
       historyPending: Shaped<HistoryPending>
       historyMetric: HistoryMetric
+      paneTab: PaneTab
+      showBreakdown: boolean
       fill: Shaped<Fill | null>
       planLimits: Shaped<Limit[]>
       limitTracks: Shaped<Record<string, LimitTrack>>

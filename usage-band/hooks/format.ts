@@ -158,6 +158,16 @@ export function stackCells(values: readonly number[], max: number, width: number
   return cells
 }
 
+/** "claude-opus-5-5" -> "Opus 5.5"; a name in any other form as it is. */
+export function modelLabel(model: string): string {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[[^\]]+\])?$/.exec(model)
+  const family = m?.[1]
+  if (m === null || family === undefined) return model
+  const version = m[3] !== undefined ? `${m[2]}.${m[3]}` : m[2]
+
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}${m[4] !== undefined ? ` ${m[4]}` : ''}`
+}
+
 /** The first line of a model-written summary. */
 export function firstLine(text: string): string {
   return text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''

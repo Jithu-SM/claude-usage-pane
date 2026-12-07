@@ -2,20 +2,50 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.10.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.11.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
-Its sections, from top to bottom:
+The pane has three tabs: **Now**, **History** and **Settings**. Click one, or press **1**, **2** or **3** while the pane has the focus.
 
-- **Context:** fill bar with a tick where auto-compact fires, the model, and a breakdown by category (messages, tools, MCP, system prompt…).
-- **This prompt / Last prompt:** while a prompt runs, its live input, cached and output tokens, request count and context growth. Once it ends, the same figures for the last prompt.
-- **Background:** each subagent, live every 5 seconds. You see:
+```text
+[ Now ]  History  Settings
+
+CONTEXT                                22%
+━━━━━━━━━────────────────────────────┃──
+88.2k of 400k · compacts at 92%
+Opus 5.5                    Show breakdown
+
+PLAN LIMITS
+5-hour  ━━━━━━━━━━━━━━──────────── 55%
+        ⚠ At this pace it runs out in about 1h
+        resets in 2h 10m
+
+LAST PROMPT                            42s
+314k in · 99% cached · 1.3k out
+2 requests · context +8.2k · ~$0.08
+
+SESSION                             ~$3.20
+4 prompts · 1.2M in · 9.8k out
+Cache warm · expires in 4m
+```
+
+### Now
+
+What's happening in this session, on one screen:
+
+- **Context:** fill bar with a tick where auto-compact fires, and the model. **Show breakdown** lists what fills it by category (messages, tools, MCP, system prompt…). When the context is getting full, a **Compact now** button appears here.
+- **Plan limits:** 5-hour and weekly usage, with when each resets and where your pace takes it.
+  - When a limit would run out first, an amber or red line says when: "⚠ At this pace it runs out in about 1h 20m".
+  - Otherwise the reset line ends with roughly where you'll be, for example "on pace for about 64%".
+  - "This pace" is how fast the limit rose over the last hour (the last day for the weekly limit). Until a session has watched long enough, it's the average since the window opened.
+- **This prompt / Last prompt:** input, cached and output tokens, requests, context growth and cost. They're live while a prompt runs, then they show the last prompt.
+- **Background:** appears only while there's background work. Each subagent is updated every 5 seconds, with:
   - its status, time running and what it's doing now
   - its tokens, share of its context window and cost
   - a sparkline of its token growth
 
-  Background shells, monitors and workflows are listed too, from the moment Claude starts one until it finishes or is stopped. So are scheduled wake-ups, with when they fire next, and a total for the session's agents.
+  Background shells, monitors and workflows are listed too, from the moment Claude starts one until it finishes or is stopped. So are scheduled wake-ups, with when they fire next.
 
   Shells and monitors don't call the model themselves, so their token usage is what they cost the conversation. Under each task the pane shows:
   - its output size in tokens (estimated at 4 characters per token)
@@ -23,21 +53,21 @@ Its sections, from top to bottom:
   - the tokens and cost of the replies Claude wrote to handle its notices (split evenly when one reply handles several tasks)
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
-- **Session:** total tokens, a cost estimate at API prices, and prompt-cache status.
-- **Plan limits:** 5-hour and weekly usage with reset times, and a forecast of where your pace takes each one, for example:
+- **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm.
 
-  ```text
-  At this pace you'll hit the 5-hour limit in about 1h 20m
-  ```
+### History
 
-  When you'd stay under, it says roughly where you'll be at the reset instead. "This pace" is how fast the limit rose over the last hour (the last day for the weekly limit). Until a session has watched long enough, it's the average since the window opened. The minimized pane shows the time left too.
-- **History:** a bar chart of the last 7 days, one bar per day, split into a colour for each project.
-  - **Bars show** switches the bars between tokens and cost.
-  - A list gives each project's share of the week, with its tokens and cost.
-  - Every session adds what it uses, including its subagents and background work, so the chart covers all your sessions, not just the open one.
-  - A worktree counts as its repository.
+A bar chart of the last 7 days, one bar per day, split into a colour for each project. The heading gives the week's tokens, cost and prompts.
 
-  The history is kept for 60 days. It starts when you install version 0.9.0, so earlier days stay empty.
+- **Bars show** switches the bars between tokens and cost.
+- A list gives each project's share of the week, with its tokens and cost.
+- Every session adds what it uses, including its subagents and background work, so the chart covers all your sessions, not just the open one.
+- A worktree counts as its repository.
+
+The history is kept for 60 days. It starts when you install version 0.9.0, so earlier days stay empty.
+
+### Settings
+
 - **Auto-compact:** turn it on or off, choose the compaction window, or compact now.
 - **Alerts:** a pop-up and a short chime when something passes a level you choose:
   - context fills past 70, 80 or 90% (default 80%), with where auto-compact will kick in
@@ -45,7 +75,15 @@ Its sections, from top to bottom:
   - a single prompt costs more than $0.50, $1, $2 or $5 (default $1)
   - at this pace a plan limit will run out within 30 minutes, 1 hour or 2 hours (default 1 hour)
 
-  Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. **Test alert** shows you how one looks and sounds.
+  Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. The last few alerts are listed here, and **Test alert** shows you how one looks and sounds.
+
+### Accessibility
+
+- **Keyboard:** every control can be reached with Tab, and **1**, **2** and **3** switch tabs.
+- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses are spelled out, for example "running: Explore the codebase", and the current tab is announced as selected.
+- **Not colour alone:** warnings carry a ⚠ mark as well as their amber or red colour.
+
+The minimized pane shows the context %, anything running in the background, and each plan limit with the time left when it would run out.
 
 ## In the transcript and task list
 

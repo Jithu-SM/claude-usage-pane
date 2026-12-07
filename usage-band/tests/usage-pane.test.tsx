@@ -108,6 +108,8 @@ function engine(
   interlopers: (() => void)[]
   where: { root: string }
   clock: MockClock
+  /** What `$.session.info()` says about screen reader mode. */
+  reader: { isOn: boolean }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -120,6 +122,7 @@ function engine(
   const versions = new Map<string, number>()
   const interlopers: (() => void)[] = []
   const where = { root: '/Users/me/code/shop' }
+  const reader = { isOn: false }
   const clock = mock.clock(on, { now: Date.now() })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
@@ -155,6 +158,7 @@ function engine(
     return { value: e.ifVersion !== undefined ? { isSet: true, version: versions.get(e.key) } : undefined } as never
   })
   on('session.root', () => ({ value: where.root }))
+  on('session.info', () => ({ value: { isScreenReader: reader.isOn } }) as never)
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -232,7 +236,7 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader }
 }
 
 const MINUTE = 60_000
@@ -289,10 +293,15 @@ for (const surface of SURFACES) {
       requestId: 'usage',
       props: paneProps(),
     } as never)
-    const context = (await ui.find({ key: 'context' }))?.text ?? ''
+    let context = (await ui.find({ key: 'context' }))?.text ?? ''
     expect(context).toContain('22%')
     expect(context).toContain('88.2k of 400k')
     expect(context).toContain('compacts at 92%')
+    expect(context).toContain('Opus 5.5')
+    // The breakdown stays folded until asked for.
+    expect(context).not.toContain('Messages')
+    await ui.press({ key: 'breakdown-toggle' })
+    context = (await ui.find({ key: 'context' }))?.text ?? ''
     expect(context).toContain('Messages')
     expect(context).toContain('Free space')
     expect(context).not.toContain('Autocompact buffer')
@@ -349,7 +358,7 @@ for (const surface of SURFACES) {
     prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
     expect(prompt).toContain('LAST PROMPT')
     expect(prompt).toContain('+8.2k')
-    expect((await ui.find({ key: 'session' }))?.text).toContain('1 prompts')
+    expect((await ui.find({ key: 'session' }))?.text).toContain('1 prompt ·')
     await ui.unmount()
   })
 
@@ -613,6 +622,7 @@ for (const surface of SURFACES) {
       requestId: 'usage',
       props: paneProps(),
     } as never)
+    await ui.press({ key: 'tab-settings' })
     expect((await ui.find({ key: 'alerts' }))?.text).toContain('Context 73% full')
 
     await ui.select({ key: 'alert-context', value: 'off' } as never)
@@ -699,13 +709,14 @@ for (const surface of SURFACES) {
       requestId: 'usage',
       props: paneProps(),
     } as never)
+    await ui.press({ key: 'tab-history' })
     const history = (await ui.find({ key: 'history' }))?.text ?? ''
     expect(history).toContain('Today')
     expect(history).toContain('731k') // 631k here + 100k from the other session
     expect(history).toContain('970k') // yesterday
     expect(history).toContain('shop')
     expect(history).toContain('garden')
-    expect(history).toContain('7 days · 1.7M tokens · ~$4.40 · 6 prompts')
+    expect(history).toContain('LAST 7 DAYS1.7M · ~$4.40 · 6 prompts')
     await ui.unmount()
   })
 
@@ -723,6 +734,7 @@ for (const surface of SURFACES) {
       } as never)
 
     let ui = await mount()
+    await ui.press({ key: 'tab-history' })
     expect((await ui.find({ key: 'history' }))?.text).toContain('Builds up as you work')
     await ui.unmount()
 
@@ -739,10 +751,11 @@ for (const surface of SURFACES) {
     })
 
     ui = await mount()
+    // The tab chosen earlier stays chosen.
     let history = (await ui.find({ key: 'history' }))?.text ?? ''
     expect(history).toContain('316k') // 1.2k + 3k + 310k + 1.3k
     expect(history).toContain('100% · 316k · ~$1.50')
-    expect(history).toContain('1 prompts')
+    expect(history).toContain('316k · ~$1.50 · 1 prompt')
 
     await ui.select({ key: 'history-metric', value: 'cost' } as never)
     expect(stored.get('historyMetric')).toBe('cost')
@@ -768,18 +781,14 @@ for (const surface of SURFACES) {
     // One reading: the window opened 2½ hours ago and stands at 10%, so 4% an hour so far.
     await $.session.measure(limitReading(10, resetsAt))
     let ui = await mount()
-    expect((await ui.find({ key: 'limits' }))?.text).toContain(
-      "At this pace you'll stay under it: about 20% by the reset",
-    )
+    expect((await ui.find({ key: 'limits' }))?.text).toContain('resets in 2h 30m · on pace for about 20%')
     await ui.unmount()
 
     // 15 points in the next 20 minutes: 75 left at 0.75 a minute.
     await clock.advance(20 * MINUTE)
     await $.session.measure(limitReading(25, resetsAt))
     ui = await mount()
-    expect((await ui.find({ key: 'limits' }))?.text).toContain(
-      "At this pace you'll hit the 5-hour limit in about 1h 40m",
-    )
+    expect((await ui.find({ key: 'limits' }))?.text).toContain('⚠ At this pace it runs out in about 1h 40m')
     await ui.unmount()
     ui = await mount('widget')
     expect(JSON.stringify(await ui.drawn())).toContain(' · runs out in ~1h 40m')
@@ -821,11 +830,78 @@ for (const surface of SURFACES) {
       requestId: 'usage',
       props: paneProps(),
     } as never)
+    expect(await ui.find({ key: 'controls' })).toBeUndefined()
+    await ui.press({ key: 'tab-settings' })
     await ui.press({ key: 'auto-off' })
     await ui.select({ key: 'window', value: '200000' } as never)
 
     expect(sets).toContainEqual(['autoCompact', false])
     expect(sets).toContainEqual(['autoCompactWindow', '200000'])
+    await ui.unmount()
+  })
+
+  test(`${surface}: the tabs keep live figures, history and settings apart`, async ($, on) => {
+    engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    const has = async (key: string) => (await ui.find({ key })) !== undefined
+
+    // Now: live figures only, and nothing empty (no background work yet).
+    expect(await has('context')).toBe(true)
+    expect(await has('limits')).toBe(true)
+    expect(await has('session')).toBe(true)
+    expect(await has('background')).toBe(false)
+    expect(await has('history')).toBe(false)
+    expect(await has('alerts')).toBe(false)
+
+    await ui.press({ key: 'tab-history' })
+    expect(await has('history')).toBe(true)
+    expect(await has('context')).toBe(false)
+
+    await ui.press({ key: 'tab-settings' })
+    expect(await has('controls')).toBe(true)
+    expect(await has('alerts')).toBe(true)
+    expect(await has('history')).toBe(false)
+
+    await ui.press({ key: 'tab-now' })
+    expect(await has('context')).toBe(true)
+    await ui.unmount()
+  })
+
+  test(`${surface}: in screen reader mode the pane says it in words`, async ($, on) => {
+    const { agents, reader, stored } = engine(on, () => 88_223)
+    reader.isOn = true
+    agents.push(EXPLORER)
+    stored.set('history', {
+      days: { [localDay(1)]: { '/Users/me/code/garden': { input: 1_000, cached: 90_000, output: 9_000, costUsd: 0.4, prompts: 1 } } },
+    })
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+
+    let drawn = JSON.stringify(await ui.drawn())
+    expect(drawn).toContain('Now, selected')
+    expect(drawn).toContain('22%')
+    expect(drawn).not.toContain('━')
+    expect(drawn).not.toContain('▁')
+    expect((await ui.find({ key: 'background' }))?.text).toContain('running: Explore the codebase')
+
+    await ui.press({ key: 'tab-history' })
+    drawn = JSON.stringify(await ui.drawn())
+    expect(drawn).toContain('100k')
+    expect(drawn).not.toContain('█')
+    expect(drawn).not.toContain('■')
     await ui.unmount()
   })
 

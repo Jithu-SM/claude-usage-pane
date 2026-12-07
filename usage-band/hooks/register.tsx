@@ -23,6 +23,7 @@ import type {
   Handled,
   History,
   HistoryMetric,
+  PaneTab,
   Limit,
   LimitTrack,
   PromptRow,
@@ -38,6 +39,7 @@ import {
   firstLine,
   lastDays,
   limitLabel,
+  modelLabel,
   projectName,
   projectOf,
   sparkline,
@@ -100,6 +102,13 @@ const backgroundAtom = atom(
   { shape: 'background-3' },
 )
 const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
+const paneTabAtom = atom({ plugin: 'usage-band', key: 'paneTab' } as const, 'now')
+const showBreakdownAtom = atom({ plugin: 'usage-band', key: 'showBreakdown' } as const, false)
+const TABS: { id: PaneTab; label: string; hotkey: string }[] = [
+  { id: 'now', label: 'Now', hotkey: '1' },
+  { id: 'history', label: 'History', hotkey: '2' },
+  { id: 'settings', label: 'Settings', hotkey: '3' },
+]
 const EMPTY_DAY: DayUsage = { input: 0, cached: 0, output: 0, costUsd: 0, prompts: 0 }
 const historyAtom = atom({ plugin: 'usage-band', key: 'history' } as const, {}, { shape: 'history-1' })
 const historyPendingAtom = atom(
@@ -1429,6 +1438,15 @@ export const register: Register = on => {
     const running = runningCount(agents, background)
     const alertSettings = await read($, alertSettingsAtom)
     const alertState = await read($, alertStateAtom)
+    const tab = await read($, paneTabAtom)
+    const showBreakdown = await read($, showBreakdownAtom)
+    // Screen reader mode can change at any time: read it on each draw.
+    let isScreenReader = false
+    try {
+      isScreenReader = (await $.session.info()).isScreenReader === true
+    } catch {
+      isScreenReader = false
+    }
 
     const percent = fill?.percent ?? 0
     const compactPercent =
@@ -1443,7 +1461,10 @@ export const register: Register = on => {
     const limitTones = limits.map(l => toneOf(l.percentUsed, 75, 90))
     const forecasts = limits.map(l => forecastOf(l, limitTracks[l.kind], now))
 
+    // Bars are drawn with line characters, which a screen reader can't use: the figure beside
+    // each bar says the same in words.
     const bar = (p: number, cells: number, color: Color, markerAt: number | null = null) => {
+      if (isScreenReader) return null
       const parts = barParts(p, cells, markerAt)
 
       return (
@@ -1580,6 +1601,8 @@ export const register: Register = on => {
       const isEmpty =
         agents.length === 0 && background.tasks.length === 0 && background.wakeups.length === 0
 
+      if (isEmpty) return null
+
       return (
         <Box key="background" flexDirection="column">
           {heading(
@@ -1587,11 +1610,6 @@ export const register: Register = on => {
             running > 0 ? `${running} running` : undefined,
             running > 0 ? 'claude' : undefined,
           )}
-          {isEmpty ? (
-            <Text dimColor italic>
-              No subagents, shells or wake-ups yet
-            </Text>
-          ) : null}
           {shown.map(a => {
             const status = STATUS_MARKS[a.status] ?? { mark: '•' }
             const done = isFinished(a)
@@ -1600,14 +1618,16 @@ export const register: Register = on => {
             const share =
               a.window !== null && a.window > 0 ? ` (${Math.round((a.tokens / a.window) * 100)}%)` : ''
             const cost = a.costUsd !== null && a.costUsd > 0 ? ` · ${promptCost(a.costUsd)}` : ''
-            const spark = done ? '' : sparkline(a.samples)
+            const spark = done || isScreenReader ? '' : sparkline(a.samples)
             const doing = firstLine(a.label)
 
             return (
               <Box key={`agent-${a.id}`} flexDirection="column">
                 <Box flexDirection="row" justifyContent="space-between" gap={1}>
                   <Text wrap="truncate-end">
-                    <Text color={status.color} dimColor={status.color === undefined}>{`${status.mark} `}</Text>
+                    <Text color={status.color} dimColor={status.color === undefined}>
+                      {isScreenReader ? `${a.status}: ` : `${status.mark} `}
+                    </Text>
                     <Text dimColor={done}>{a.description}</Text>
                   </Text>
                   {took !== '' ? (
@@ -1753,7 +1773,12 @@ export const register: Register = on => {
 
       return (
         <Box key="history" flexDirection="column" gap={1}>
-          {heading('HISTORY', 'last 7 days')}
+          {heading(
+            'LAST 7 DAYS',
+            isEmptyDay(week)
+              ? undefined
+              : `${compact(tokensOf(week))} · ~${usd(week.costUsd)} · ${week.prompts} ${week.prompts === 1 ? 'prompt' : 'prompts'}`,
+          )}
           {isEmptyDay(week) ? (
             <Text dimColor italic>
               Builds up as you work: every session and project, day by day
@@ -1777,20 +1802,19 @@ export const register: Register = on => {
                       <Text mono tabular dimColor={isEmpty}>
                         {(isEmpty ? '—' : figure(d.total)).padStart(valueWidth)}
                       </Text>
-                      <Text mono>
-                        {groups.map((g, i) => (
-                          <Text key={g.key} color={g.color}>
-                            {'█'.repeat(segments[i] ?? 0)}
-                          </Text>
-                        ))}
-                      </Text>
+                      {isScreenReader ? null : (
+                        <Text mono>
+                          {groups.map((g, i) => (
+                            <Text key={g.key} color={g.color}>
+                              {'█'.repeat(segments[i] ?? 0)}
+                            </Text>
+                          ))}
+                        </Text>
+                      )}
                     </Box>
                   )
                 })}
               </Box>
-              <Text size="footnote" tabular dimColor wrap="wrap">
-                {`7 days · ${compact(tokensOf(week))} tokens · ~${usd(week.costUsd)} · ${week.prompts} prompts`}
-              </Text>
               <Box key="projects" flexDirection="column">
                 {groups.map(g => {
                   const share = measure(week) > 0 ? (measure(g.usage) / measure(week)) * 100 : 0
@@ -1799,7 +1823,7 @@ export const register: Register = on => {
 
                   return (
                     <Box key={`project-${g.key}`} flexDirection="row" gap={1}>
-                      <Text color={g.color}>■</Text>
+                      {isScreenReader ? null : <Text color={g.color}>■</Text>}
                       <Text bold={isHere} wrap="truncate-end">
                         {g.name}
                       </Text>
@@ -1902,178 +1926,232 @@ export const register: Register = on => {
       </Box>
     )
 
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Box key="context" flexDirection="column">
-          {heading('CONTEXT', fill?.tokens == null ? '—' : `${percent}%`, accent)}
-          {bar(percent, cells, accent, compactPercent)}
-          <Text size="footnote" tabular wrap="wrap">
-            <Text bold>{fill?.tokens == null ? '—' : compact(fill.tokens)}</Text>
-            <Text dimColor>{` of ${fill ? compact(fill.window) : '—'}`}</Text>
-            {compactPercent !== null ? (
-              <Text dimColor>{` · compacts at ${compactPercent}%`}</Text>
-            ) : controls.autoCompact === false ? (
-              <Text color="warning">{' · auto-compact off'}</Text>
-            ) : null}
+    const compactPercentText =
+      compactPercent !== null ? ` · compacts at ${compactPercent}%` : null
+
+    const contextBlock = (
+      <Box key="context" flexDirection="column">
+        {heading('CONTEXT', fill?.tokens == null ? '—' : `${percent}%`, accent)}
+        {bar(percent, cells, accent, compactPercent)}
+        <Text size="footnote" tabular wrap="wrap">
+          <Text bold>{fill?.tokens == null ? '—' : compact(fill.tokens)}</Text>
+          <Text dimColor>{` of ${fill ? compact(fill.window) : '—'}`}</Text>
+          {compactPercentText !== null ? (
+            <Text dimColor>{compactPercentText}</Text>
+          ) : controls.autoCompact === false ? (
+            <Text color="warning">{' · ⚠ auto-compact off'}</Text>
+          ) : null}
+        </Text>
+        <Box flexDirection="row" justifyContent="space-between" gap={1}>
+          <Text size="footnote" dimColor wrap="truncate-end">
+            {model !== null ? modelLabel(model) : ''}
           </Text>
-          {model !== null ? (
-            <Text size="footnote" dimColor>
-              {model}
-            </Text>
-          ) : null}
           {fill !== null && fill.categories.length > 0 ? (
-            <Box key="breakdown" flexDirection="column" marginTop={1}>
-              {fill.categories.slice(0, 7).map(c => {
-                const share = fill.window > 0 ? (c.tokens / fill.window) * 100 : 0
-
-                return (
-                  <Box key={c.name} flexDirection="row" gap={1}>
-                    <Text mono dimColor wrap="truncate-end">
-                      {c.name.slice(0, 14).padEnd(14)}
-                    </Text>
-                    <Text mono tabular dimColor={c.isFree}>
-                      {compact(c.tokens).padStart(6)}
-                    </Text>
-                    {c.isFree ? null : bar(share, Math.max(4, cells - 23), 'subtle')}
-                  </Box>
-                )
-              })}
-            </Box>
+            <Button
+              key="breakdown-toggle"
+              label={showBreakdown ? 'Hide breakdown' : 'Show breakdown'}
+              plain
+              dimColor
+              onPress={() => update($, showBreakdownAtom, open => !open)}
+            />
           ) : null}
         </Box>
-
-        <Box key="prompt" flexDirection="column">
-          {heading(
-            isRunning ? 'THIS PROMPT' : 'LAST PROMPT',
-            promptAside,
-            isRunning ? 'claude' : undefined,
-          )}
-          {prompt === null ? (
-            <Text dimColor italic>
-              Shows once you send a prompt
-            </Text>
-          ) : (
-            <Box flexDirection="column">
-              {row(
-                'In',
-                compact(inputOf(prompt)),
-                inputOf(prompt) > 0
-                  ? `${compact(prompt.cached)} cached (${Math.round((prompt.cached / inputOf(prompt)) * 100)}%)`
-                  : undefined,
-              )}
-              {row('Out', compact(prompt.output), undefined, 'claude')}
-              {row('Requests', String(prompt.requests))}
-              {contextDelta !== null
-                ? row('Context', `${contextDelta >= 0 ? '+' : ''}${compact(contextDelta)}`)
-                : null}
-              {prompt.costUsd !== null ? row('Cost', promptCost(prompt.costUsd)) : null}
-            </Box>
-          )}
-        </Box>
-
-        {backgroundSection()}
-
-        <Box key="session" flexDirection="column">
-          {heading('SESSION', totals.prompts > 0 ? `${totals.prompts} prompts` : undefined)}
-          {row('Tokens', `${compact(totalIn)} in · ${compact(totals.output)} out`)}
-          {costUsd !== null ? row('Cost', `~${usd(costUsd)}`, 'API-price estimate') : null}
-          {cache !== null
-            ? row(
-                'Cache',
-                cache.isWarm ? 'warm' : 'cold',
-                cache.isWarm && cacheLeft !== null && cacheLeft > 0
-                  ? `expires in ${duration(cacheLeft)} · ${cache.ttl} TTL`
-                  : `${cache.ttl} TTL`,
-                cache.isWarm ? 'success' : 'warning',
-              )
-            : null}
-        </Box>
-
-        {limits.length > 0 ? (
-          <Box key="limits" flexDirection="column">
-            {heading('PLAN LIMITS')}
-            {limits.map((l, i) => {
-              const tone = limitTones[i]
-              const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
-              const forecast = forecasts[i]
-              const forecastLine = forecast != null ? forecastText(l.kind, forecast) : null
+        {showBreakdown && fill !== null && fill.categories.length > 0 ? (
+          <Box key="breakdown" flexDirection="column" marginTop={1}>
+            {fill.categories.slice(0, 7).map(c => {
+              const share = fill.window > 0 ? (c.tokens / fill.window) * 100 : 0
 
               return (
-                <Box key={l.kind} flexDirection="column">
-                  <Box flexDirection="row" gap={1}>
-                    <Text mono dimColor>
-                      {limitLabel(l.kind).padEnd(7)}
-                    </Text>
-                    {bar(l.percentUsed, Math.max(6, cells - 14), tone ?? 'suggestion')}
-                    <Text bold tabular color={tone}>{`${l.percentUsed}%`}</Text>
-                  </Box>
-                  {Number.isFinite(resetsIn) && resetsIn > 0 ? (
-                    <Text size="footnote" dimColor>
-                      {`        resets in ${duration(resetsIn)}`}
-                    </Text>
-                  ) : null}
-                  {forecastLine !== null && forecast !== null && forecast !== undefined ? (
-                    <Box key={`forecast-${l.kind}`} marginLeft={8}>
-                      <Text
-                        size="footnote"
-                        wrap="wrap"
-                        color={forecastTone(forecast)}
-                        dimColor={forecast.fullIn === null}
-                      >
-                        {forecastLine}
-                      </Text>
-                    </Box>
-                  ) : null}
+                <Box key={c.name} flexDirection="row" gap={1}>
+                  <Text mono dimColor wrap="truncate-end">
+                    {c.name.slice(0, 14).padEnd(14)}
+                  </Text>
+                  <Text mono tabular dimColor={c.isFree}>
+                    {compact(c.tokens).padStart(6)}
+                  </Text>
+                  {c.isFree ? null : bar(share, Math.max(4, cells - 23), 'subtle')}
                 </Box>
               )
             })}
           </Box>
         ) : null}
+        {contextTone !== undefined && !isRunning ? (
+          <Box marginTop={1}>
+            <Button key="compact-now-context" label="Compact now" onPress={() => compactNow()} />
+          </Box>
+        ) : null}
+      </Box>
+    )
 
-        {historySection()}
+    const limitsBlock =
+      limits.length > 0 ? (
+        <Box key="limits" flexDirection="column">
+          {heading('PLAN LIMITS')}
+          {limits.map((l, i) => {
+            const tone = limitTones[i]
+            const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
+            const forecast = forecasts[i] ?? null
+            const resetText = Number.isFinite(resetsIn) && resetsIn > 0 ? `resets in ${duration(resetsIn)}` : null
+            const onPace =
+              forecast !== null && forecast.atReset !== null ? `on pace for about ${forecast.atReset}%` : null
 
-        <Box key="controls" flexDirection="column" gap={1}>
-          {heading('AUTO-COMPACT')}
-          {controls.autoCompact !== null ? (
-            <Box flexDirection="row" gap={1}>
-              <Button
-                key="auto-on"
-                label={controls.autoCompact ? '● On' : 'On'}
-                variant={controls.autoCompact ? 'primary' : 'secondary'}
-                onPress={() => setConfig('autoCompact', true)}
-              />
-              <Button
-                key="auto-off"
-                label={controls.autoCompact ? 'Off' : '● Off'}
-                variant={controls.autoCompact ? 'secondary' : 'primary'}
-                onPress={() => setConfig('autoCompact', false)}
-              />
-            </Box>
-          ) : (
-            <Text dimColor>Auto-compact isn't in this session's settings.</Text>
-          )}
-          {controls.window !== null && controls.windowOptions.length > 0 ? (
-            controls.isWindowLocked ? (
-              row('Window', windowLabel(controls.window), 'locked by your settings')
-            ) : (
-              <Select
-                key="window"
-                label="Compact window"
-                value={controls.window}
-                options={controls.windowOptions.map(o => ({ value: o, label: windowLabel(o) }))}
-                onSelect={value => setConfig('autoCompactWindow', value)}
-              />
+            return (
+              <Box key={l.kind} flexDirection="column">
+                <Box flexDirection="row" gap={1}>
+                  <Text mono dimColor>
+                    {limitLabel(l.kind).padEnd(7)}
+                  </Text>
+                  {bar(l.percentUsed, Math.max(6, cells - 14), tone ?? 'suggestion')}
+                  <Text bold tabular color={tone}>{`${l.percentUsed}%`}</Text>
+                </Box>
+                <Box marginLeft={8} flexDirection="column">
+                  {forecast !== null && forecast.fullIn !== null ? (
+                    <Text size="footnote" wrap="wrap" color={forecastTone(forecast)}>
+                      {`⚠ At this pace it runs out in about ${aboutDuration(forecast.fullIn)}`}
+                    </Text>
+                  ) : null}
+                  {resetText !== null || onPace !== null ? (
+                    <Text size="footnote" tabular dimColor wrap="wrap">
+                      {[resetText, onPace].filter(part => part !== null).join(' · ')}
+                    </Text>
+                  ) : null}
+                </Box>
+              </Box>
             )
-          ) : null}
-          <Button
-            key="compact-now"
-            label={isRunning ? 'Compact now (after this prompt)' : 'Compact now'}
-            dimColor={isRunning}
-            onPress={() => (isRunning ? $.ui.toast('Wait for the prompt to finish') : compactNow())}
-          />
+          })}
         </Box>
+      ) : null
 
-        {alertsSection()}
+    const promptBlock = (
+      <Box key="prompt" flexDirection="column">
+        {heading(isRunning ? 'THIS PROMPT' : 'LAST PROMPT', promptAside, isRunning ? 'claude' : undefined)}
+        {prompt === null ? (
+          <Text size="footnote" dimColor italic>
+            Shows once you send a prompt
+          </Text>
+        ) : (
+          <Box flexDirection="column">
+            <Text size="footnote" tabular wrap="wrap">
+              <Text bold>{compact(inputOf(prompt))}</Text>
+              <Text dimColor>{' in'}</Text>
+              {inputOf(prompt) > 0 ? (
+                <Text dimColor>{` · ${Math.round((prompt.cached / inputOf(prompt)) * 100)}% cached`}</Text>
+              ) : null}
+              <Text dimColor>{' · '}</Text>
+              <Text bold color="claude">
+                {compact(prompt.output)}
+              </Text>
+              <Text dimColor>{' out'}</Text>
+            </Text>
+            <Text size="footnote" tabular dimColor wrap="wrap">
+              {[
+                `${prompt.requests} ${prompt.requests === 1 ? 'request' : 'requests'}`,
+                contextDelta !== null ? `context ${contextDelta >= 0 ? '+' : ''}${compact(contextDelta)}` : null,
+                prompt.costUsd !== null ? promptCost(prompt.costUsd) : null,
+              ]
+                .filter(part => part !== null)
+                .join(' · ')}
+            </Text>
+          </Box>
+        )}
+      </Box>
+    )
+
+    const sessionBlock = (
+      <Box key="session" flexDirection="column">
+        {heading('SESSION', costUsd !== null ? `~${usd(costUsd)}` : undefined)}
+        <Text size="footnote" tabular dimColor wrap="wrap">
+          {`${totals.prompts} ${totals.prompts === 1 ? 'prompt' : 'prompts'} · ${compact(totalIn)} in · ${compact(totals.output)} out`}
+        </Text>
+        {cache !== null ? (
+          <Text size="footnote" tabular wrap="wrap">
+            <Text color={cache.isWarm ? 'success' : 'warning'}>{cache.isWarm ? 'Cache warm' : 'Cache cold'}</Text>
+            <Text dimColor>
+              {cache.isWarm && cacheLeft !== null && cacheLeft > 0
+                ? ` · expires in ${duration(cacheLeft)}`
+                : ` · ${cache.ttl} TTL`}
+            </Text>
+          </Text>
+        ) : null}
+      </Box>
+    )
+
+    const tabBar = (
+      <Box key="tabs" flexDirection="row" gap={1}>
+        {TABS.map(t => (
+          <Button
+            key={`tab-${t.id}`}
+            label={isScreenReader && t.id === tab ? `${t.label}, selected` : t.label}
+            hotkey={t.hotkey}
+            variant={t.id === tab ? 'primary' : undefined}
+            plain={t.id === tab ? undefined : true}
+            dimColor={t.id !== tab}
+            onPress={() => update($, paneTabAtom, () => t.id)}
+          />
+        ))}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        {tabBar}
+        {tab === 'history' ? (
+          <Box key="tab-history" flexDirection="column" gap={1}>
+            {historySection()}
+          </Box>
+        ) : tab === 'settings' ? (
+          <Box key="tab-settings" flexDirection="column" gap={1}>
+          <Box key="controls" flexDirection="column" gap={1}>
+            {heading('AUTO-COMPACT')}
+            {controls.autoCompact !== null ? (
+              <Box flexDirection="row" gap={1}>
+                <Button
+                  key="auto-on"
+                  label={controls.autoCompact ? '● On' : 'On'}
+                  variant={controls.autoCompact ? 'primary' : 'secondary'}
+                  onPress={() => setConfig('autoCompact', true)}
+                />
+                <Button
+                  key="auto-off"
+                  label={controls.autoCompact ? 'Off' : '● Off'}
+                  variant={controls.autoCompact ? 'secondary' : 'primary'}
+                  onPress={() => setConfig('autoCompact', false)}
+                />
+              </Box>
+            ) : (
+              <Text dimColor>Auto-compact isn't in this session's settings.</Text>
+            )}
+            {controls.window !== null && controls.windowOptions.length > 0 ? (
+              controls.isWindowLocked ? (
+                row('Window', windowLabel(controls.window), 'locked by your settings')
+              ) : (
+                <Select
+                  key="window"
+                  label="Compact window"
+                  value={controls.window}
+                  options={controls.windowOptions.map(o => ({ value: o, label: windowLabel(o) }))}
+                  onSelect={value => setConfig('autoCompactWindow', value)}
+                />
+              )
+            ) : null}
+            <Button
+              key="compact-now"
+              label={isRunning ? 'Compact now (after this prompt)' : 'Compact now'}
+              dimColor={isRunning}
+              onPress={() => (isRunning ? $.ui.toast('Wait for the prompt to finish') : compactNow())}
+            />
+          </Box>
+            {alertsSection()}
+          </Box>
+        ) : (
+          <Box key="tab-now" flexDirection="column" gap={1}>
+            {contextBlock}
+            {limitsBlock}
+            {promptBlock}
+            {backgroundSection()}
+            {sessionBlock}
+          </Box>
+        )}
       </Box>
     )
   })

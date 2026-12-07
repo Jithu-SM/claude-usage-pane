@@ -2,6 +2,23 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.11.0] - 2026-12-07
+
+### Changed
+
+- The Usage pane is now split into three tabs: **Now** for live figures, **History** for the 7-day chart, and **Settings** for auto-compact and alerts. Press 1, 2 or 3 to switch.
+- The Now tab fits on one screen:
+  - The context breakdown is folded behind **Show breakdown**.
+  - The prompt and session figures take two lines each.
+  - The Background section appears only while there's background work.
+- Plan limit forecasts are shorter: "⚠ At this pace it runs out in about 1h 20m", or "on pace for about 64%" after the reset time.
+- The model shows as a name, for example "Opus 5.5".
+
+### Added
+
+- A **Compact now** button under the context bar when the context is getting full.
+- Screen reader mode support: bars, sparklines and chart blocks are left out because the figures beside them say the same, statuses are spelled out, and the selected tab is announced.
+
 ## [0.10.0] - 2026-12-07
 
 ### Added
@@ -96,6 +113,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.11.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.7.0...v0.8.0
