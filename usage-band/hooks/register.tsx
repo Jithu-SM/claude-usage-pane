@@ -17,6 +17,7 @@ import type {
   BgTask,
   Cache,
   Category,
+  ContextContents,
   Controls,
   DayUsage,
   Fill,
@@ -49,6 +50,7 @@ import {
   windowLabel,
   type Tone,
 } from './format'
+import { PATH_TOOLS, contentsOf, fitLabel, toolName } from './contents'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
 
 /** A built-in tool's structured result, as this build declares it. */
@@ -103,11 +105,18 @@ const backgroundAtom = atom(
 )
 const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
 const paneTabAtom = atom({ plugin: 'usage-band', key: 'paneTab' } as const, 'now')
-const showBreakdownAtom = atom({ plugin: 'usage-band', key: 'showBreakdown' } as const, false)
+const contentsAtom = atom({ plugin: 'usage-band', key: 'contents' } as const, null as ContextContents | null, {
+  shape: 'context-contents-1',
+})
+/** While the Context tab is on screen, what it shows is measured again once it's this old. */
+const CONTENTS_STALE_MS = 10_000
+/** The heaviest items the Context tab lists. */
+const ITEMS_SHOWN = 8
 const TABS: { id: PaneTab; label: string; hotkey: string }[] = [
   { id: 'now', label: 'Now', hotkey: '1' },
-  { id: 'history', label: 'History', hotkey: '2' },
-  { id: 'settings', label: 'Settings', hotkey: '3' },
+  { id: 'context', label: 'Context', hotkey: '2' },
+  { id: 'history', label: 'History', hotkey: '3' },
+  { id: 'settings', label: 'Settings', hotkey: '4' },
 ]
 const EMPTY_DAY: DayUsage = { input: 0, cached: 0, output: 0, costUsd: 0, prompts: 0 }
 const historyAtom = atom({ plugin: 'usage-band', key: 'history' } as const, {}, { shape: 'history-1' })
@@ -138,7 +147,52 @@ async function togglePane($: EngineInterface): Promise<void> {
     await update($, paneOpenAtom, () => false)
   } else {
     await openPane($)
+    await quietly(() => refreshContentsIfShown($))
   }
+}
+
+/** Shows a tab; the Context tab measures what fills the context as it opens. */
+async function showTab($: EngineInterface, tab: PaneTab): Promise<void> {
+  await update($, paneTabAtom, () => tab)
+  if (tab === 'context') await quietly(() => refreshContents($))
+}
+
+async function orNull<T>(work: () => Promise<T>): Promise<T | null> {
+  try {
+    return await work()
+  } catch {
+    return null
+  }
+}
+
+/** The reading in progress, so that two never run at once. */
+let contentsRun: Promise<void> | null = null
+
+/** Measures what fills the context, from the live conversation and the /context estimate. */
+async function refreshContents($: EngineInterface): Promise<void> {
+  if (contentsRun !== null) return contentsRun
+  contentsRun = (async () => {
+    const usage = await $.session.usage({ breakdown: 'summary' })
+    const messages = await $.session.messages({ as: 'api' })
+    const bases = [await orNull(() => $.session.cwd()), await orNull(() => $.session.root())].filter(
+      (b): b is string => typeof b === 'string' && b !== '',
+    )
+    const now = await $.clock.now()
+    const contents = contentsOf(messages, usage.context.breakdown ?? null, bases, now)
+    await update($, contentsAtom, () => contents)
+  })().finally(() => {
+    contentsRun = null
+  })
+
+  return contentsRun
+}
+
+/** Measures again when the Context tab is on screen and what it shows is `staleMs` old. */
+async function refreshContentsIfShown($: EngineInterface, staleMs = 0): Promise<void> {
+  if (!(await read($, paneOpenAtom)) || (await read($, paneTabAtom)) !== 'context') return
+  const contents = await read($, contentsAtom)
+  if (contents !== null && (await $.clock.now()) - contents.at < staleMs) return
+  await refreshContents($)
 }
 
 function contextColor(fill: Fill | null): Color {
@@ -832,6 +886,7 @@ export const register: Register = on => {
         for (const task of background.tasks.filter(t => isTaskRunning(t) && t.outputPath !== null)) {
           await quietly(() => refreshOutput($, task))
         }
+        await quietly(() => refreshContentsIfShown($, CONTENTS_STALE_MS))
         // Usage between prompts (background agents), and what other sessions added.
         if (now - (await read($, historyPendingAtom)).syncedAt >= HISTORY_SYNC_MS) {
           await syncHistory($, await read($, paneOpenAtom))
@@ -995,6 +1050,7 @@ export const register: Register = on => {
       await checkLimits($, await read($, limitsAtom))
       await checkForecast($, await read($, limitsAtom))
     })
+    await quietly(() => refreshContentsIfShown($))
 
     const running = await read($, currentAtom)
     let finished: PromptUsage | null =
@@ -1439,7 +1495,7 @@ export const register: Register = on => {
     const alertSettings = await read($, alertSettingsAtom)
     const alertState = await read($, alertStateAtom)
     const tab = await read($, paneTabAtom)
-    const showBreakdown = await read($, showBreakdownAtom)
+    const contents = await read($, contentsAtom)
     // Screen reader mode can change at any time: read it on each draw.
     let isScreenReader = false
     try {
@@ -1590,6 +1646,7 @@ export const register: Register = on => {
         $.ui.toast(`Couldn't compact: ${String(error)}`)
       }
       await quietly(() => refreshAll($))
+      await quietly(() => refreshContents($))
     }
 
     const backgroundSection = () => {
@@ -1946,35 +2003,16 @@ export const register: Register = on => {
           <Text size="footnote" dimColor wrap="truncate-end">
             {model !== null ? modelLabel(model) : ''}
           </Text>
-          {fill !== null && fill.categories.length > 0 ? (
+          {fill !== null ? (
             <Button
-              key="breakdown-toggle"
-              label={showBreakdown ? 'Hide breakdown' : 'Show breakdown'}
+              key="whats-filling"
+              label="What's filling it"
               plain
               dimColor
-              onPress={() => update($, showBreakdownAtom, open => !open)}
+              onPress={() => showTab($, 'context')}
             />
           ) : null}
         </Box>
-        {showBreakdown && fill !== null && fill.categories.length > 0 ? (
-          <Box key="breakdown" flexDirection="column" marginTop={1}>
-            {fill.categories.slice(0, 7).map(c => {
-              const share = fill.window > 0 ? (c.tokens / fill.window) * 100 : 0
-
-              return (
-                <Box key={c.name} flexDirection="row" gap={1}>
-                  <Text mono dimColor wrap="truncate-end">
-                    {c.name.slice(0, 14).padEnd(14)}
-                  </Text>
-                  <Text mono tabular dimColor={c.isFree}>
-                    {compact(c.tokens).padStart(6)}
-                  </Text>
-                  {c.isFree ? null : bar(share, Math.max(4, cells - 23), 'subtle')}
-                </Box>
-              )
-            })}
-          </Box>
-        ) : null}
         {contextTone !== undefined && !isRunning ? (
           <Box marginTop={1}>
             <Button key="compact-now-context" label="Compact now" onPress={() => compactNow()} />
@@ -2076,6 +2114,117 @@ export const register: Register = on => {
       </Box>
     )
 
+    // The Context tab: the /context categories, then the tool calls and results that fill the
+    // conversation, heaviest first, so it's clear what compacting would clear.
+    const contentsSection = () => {
+      if (contents === null) {
+        return (
+          <Box key="contents" flexDirection="column">
+            {heading('WHAT FILLS THE CONTEXT')}
+            <Text dimColor italic>
+              Measuring…
+            </Text>
+          </Box>
+        )
+      }
+      // Each row's share of what's in use, so the rows compare at a glance however full it is.
+      const inUse = contents.total ?? contents.rows.reduce((n, r) => n + r.tokens, 0)
+      const nameWidth = Math.min(16, Math.max(8, ...contents.rows.map(r => r.name.length)))
+      const toolShare =
+        contents.total !== null && contents.total > 0 ? Math.round((contents.toolTokens / contents.total) * 100) : null
+      const named = contents.tools.slice(0, 4)
+      const others = contents.tools.slice(4)
+      const othersTokens = others.reduce((n, t) => n + t.tokens, 0)
+      const byTool = [
+        ...named.map(t => `${toolName(t.tool)} ${compact(t.tokens)}`),
+        ...(others.length > 0 ? [`${others.length} more ${compact(othersTokens)}`] : []),
+      ].join(' · ')
+
+      return (
+        <Box key="contents" flexDirection="column" gap={1}>
+          <Box key="rows" flexDirection="column">
+            {heading(
+              'WHAT FILLS THE CONTEXT',
+              contents.total !== null && contents.window !== null
+                ? `${compact(contents.total)} of ${compact(contents.window)}`
+                : undefined,
+            )}
+            {contents.rows.map(r => (
+              <Box key={`row-${r.name}`} flexDirection="row" gap={1}>
+                <Text mono dimColor wrap="truncate-end">
+                  {r.name.slice(0, nameWidth).padEnd(nameWidth)}
+                </Text>
+                <Text mono tabular>
+                  {compact(r.tokens).padStart(5)}
+                </Text>
+                {bar(
+                  inUse > 0 ? (r.tokens / inUse) * 100 : 0,
+                  Math.max(4, cells - nameWidth - 7),
+                  r.name === 'Tool use' ? 'claude' : 'subtle',
+                )}
+              </Box>
+            ))}
+            {contents.free !== null ? (
+              <Text size="footnote" tabular dimColor wrap="wrap">
+                {`${compact(contents.free)} free${compactPercentText ?? ''}`}
+              </Text>
+            ) : null}
+          </Box>
+          <Box key="tool-results" flexDirection="column">
+            {heading(
+              'TOOL RESULTS',
+              contents.calls > 0
+                ? `${compact(contents.toolTokens)} · ${contents.calls} ${contents.calls === 1 ? 'call' : 'calls'}`
+                : undefined,
+            )}
+            {contents.calls === 0 ? (
+              <Text dimColor italic wrap="wrap">
+                No file reads or command output in the context yet
+              </Text>
+            ) : (
+              <Box flexDirection="column">
+                <Text size="footnote" tabular dimColor wrap="wrap">
+                  {byTool}
+                </Text>
+                <Box key="items" flexDirection="column" marginTop={1}>
+                  {contents.items.slice(0, ITEMS_SHOWN).map((item, i) => {
+                    const name = toolName(item.tool)
+                    const times =
+                      item.count > 1 ? (isScreenReader ? ` · ${item.count} times` : ` ×${item.count}`) : ''
+                    const room = Math.max(8, cells - 7 - name.length - times.length)
+                    const label = fitLabel(item.label, room, PATH_TOOLS.has(item.tool))
+
+                    return (
+                      <Box key={`item-${i}`} flexDirection="row" gap={1}>
+                        <Text mono tabular bold>
+                          {compact(item.tokens).padStart(5)}
+                        </Text>
+                        <Text wrap="truncate-end">
+                          <Text dimColor>{name}</Text>
+                          {label !== '' ? <Text>{` ${label}`}</Text> : null}
+                          {times !== '' ? <Text dimColor>{times}</Text> : null}
+                        </Text>
+                      </Box>
+                    )
+                  })}
+                </Box>
+              </Box>
+            )}
+          </Box>
+          {contents.calls > 0 && !isRunning ? (
+            <Box key="compact-hint" flexDirection="column" gap={1}>
+              <Text size="footnote" dimColor wrap="wrap">
+                {`${toolShare !== null ? `Tool use is ${toolShare}% of the context. ` : ''}Compacting swaps the conversation for a short summary, which clears these.`}
+              </Text>
+              <Box>
+                <Button key="compact-now-contents" label="Compact now" onPress={() => compactNow()} />
+              </Box>
+            </Box>
+          ) : null}
+        </Box>
+      )
+    }
+
     const tabBar = (
       <Box key="tabs" flexDirection="row" gap={1}>
         {TABS.map(t => (
@@ -2086,7 +2235,7 @@ export const register: Register = on => {
             variant={t.id === tab ? 'primary' : undefined}
             plain={t.id === tab ? undefined : true}
             dimColor={t.id !== tab}
-            onPress={() => update($, paneTabAtom, () => t.id)}
+            onPress={() => showTab($, t.id)}
           />
         ))}
       </Box>
@@ -2095,7 +2244,11 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" gap={1}>
         {tabBar}
-        {tab === 'history' ? (
+        {tab === 'context' ? (
+          <Box key="tab-context" flexDirection="column" gap={1}>
+            {contentsSection()}
+          </Box>
+        ) : tab === 'history' ? (
           <Box key="tab-history" flexDirection="column" gap={1}>
             {historySection()}
           </Box>

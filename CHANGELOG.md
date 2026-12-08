@@ -2,6 +2,21 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.12.0] - 2026-12-07
+
+### Added
+
+- A **Context** tab that shows what fills the context:
+  - The /context categories, with messages split into tool use, Claude's replies, your messages and attachments.
+  - Every tool call and result still in the conversation, heaviest first: file reads, command output, searches, web pages, subagent reports and MCP results. Calls on the same file or command are grouped, for example "Read src/cart.ts ×3".
+  - A **Compact now** button, with how much of the context is tool use.
+- The tab reads the live conversation, so after a compaction or a rewind it lists only what's still there. While it's open, it measures again every 10 seconds and after each reply.
+
+### Changed
+
+- **What's filling it** on the Now tab opens the Context tab. It replaces **Show breakdown**.
+- History and Settings move to keys 3 and 4.
+
 ## [0.11.0] - 2026-12-07
 
 ### Changed
@@ -113,6 +128,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.12.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.8.0...v0.9.0

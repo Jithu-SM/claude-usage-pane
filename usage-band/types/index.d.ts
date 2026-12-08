@@ -185,8 +185,45 @@ export type HistoryPending = DayUsage & {
 /** What the history chart's bars measure. */
 export type HistoryMetric = 'tokens' | 'cost'
 
-/** The pane's tabs: live figures, the 7-day history, and settings. */
-export type PaneTab = 'now' | 'history' | 'settings'
+/** The pane's tabs: live figures, what fills the context, the 7-day history, and settings. */
+export type PaneTab = 'now' | 'context' | 'history' | 'settings'
+
+/** One row of what fills the context: a /context category, or a kind of message. */
+export type ContextRow = { name: string; tokens: number }
+
+/** Tool calls and results to one target (a file, a command, a search), grouped. */
+export type ContextItem = {
+  /** The tool, as the call names it (`Read`, `mcp__server__tool`). */
+  tool: string
+  /** What it was called on: a path, a command, a search. */
+  label: string
+  /** Estimated tokens of the calls and their results together. */
+  tokens: number
+  /** How many calls it groups. */
+  count: number
+}
+
+/** One tool's share of the context, all its calls together. */
+export type ToolShare = { tool: string; tokens: number; count: number }
+
+/** What the context holds, measured from the live conversation. */
+export type ContextContents = {
+  /** When it was measured. */
+  at: number
+  /** Tokens in the context and the window they're measured against, as /context counts them. */
+  total: number | null
+  window: number | null
+  /** Room left before the window is full. */
+  free: number | null
+  /** The /context categories, with Messages split by kind; heaviest first. */
+  rows: ContextRow[]
+  /** Every tool call and result in the context. */
+  toolTokens: number
+  calls: number
+  tools: ToolShare[]
+  /** The heaviest targets first. */
+  items: ContextItem[]
+}
 
 declare module 'claude-code' {
   interface PluginState {
@@ -195,7 +232,7 @@ declare module 'claude-code' {
       historyPending: Shaped<HistoryPending>
       historyMetric: HistoryMetric
       paneTab: PaneTab
-      showBreakdown: boolean
+      contents: Shaped<ContextContents | null>
       fill: Shaped<Fill | null>
       planLimits: Shaped<Limit[]>
       limitTracks: Shaped<Record<string, LimitTrack>>

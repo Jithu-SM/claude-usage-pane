@@ -2,6 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
+import { fitLabel, targetOf, toolName } from '../hooks/contents'
+
 const SURFACES = ['terminal', 'desktop'] as const
 
 function paneProps(placement: 'dock' | 'widget' = 'dock') {
@@ -25,6 +27,20 @@ function usage(tokens: number, costUsd = 3.2): SessionUsage {
       breakdown: {
         isAutoCompactEnabled: true,
         autoCompactThreshold: 368_000,
+        totalTokens: tokens,
+        rawMaxTokens: 400_000,
+        // The Messages row by kind; Bash's estimate is twice what its text alone suggests.
+        messageBreakdown: {
+          toolCallTokens: 1_000,
+          toolResultTokens: 16_148,
+          assistantMessageTokens: 6_000,
+          userMessageTokens: 1_246,
+          attachmentTokens: 3_000,
+          redirectedContextTokens: 0,
+          unattributedTokens: 0,
+          toolCallsByType: [{ name: 'Bash', callTokens: 10, resultTokens: 3_990 }],
+          attachmentsByType: [],
+        },
         categories: [
           { id: 'messages', name: 'Messages', tokens: 27_394, isDeferred: false },
           { id: 'system_tools', name: 'System tools', tokens: 21_164, isDeferred: false },
@@ -82,6 +98,52 @@ const STOP_WITH_WORK = {
   session_crons: [{ id: 'c1', schedule: '30 14 4 12 *', recurring: false, prompt: 'check the build' }],
 }
 
+const CART = '/Users/me/code/shop/src/checkout/cart.ts'
+
+/**
+ * The live conversation as the model reads it: the cart read twice (10k and 1k of text), a test
+ * run (2k, which the engine counts at 4k), a screenshot and a doc from an MCP server.
+ */
+function conversation(): { role: string; content: Record<string, unknown>[] }[] {
+  return [
+    { role: 'user', content: [{ type: 'text', text: 'fix the cart' }] },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: CART } },
+        { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'npm test\n# then lint' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'tool_result', tool_use_id: 'r1', content: 'x'.repeat(40_000) },
+        { type: 'tool_result', tool_use_id: 'b1', content: [{ type: 'text', text: 'y'.repeat(8_000) }] },
+      ],
+    },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'r2', name: 'Read', input: { file_path: CART, offset: 10, limit: 50 } },
+        { type: 'tool_use', id: 's1', name: 'Read', input: { file_path: '/Users/me/Desktop/shot.png' } },
+        { type: 'tool_use', id: 'm1', name: 'mcp__00000000-1111-4222-8333-444444444444__read', input: { id: 'doc-7' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'tool_result', tool_use_id: 'r2', content: 'x'.repeat(4_000) },
+        {
+          type: 'tool_result',
+          tool_use_id: 's1',
+          content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }],
+        },
+        { type: 'tool_result', tool_use_id: 'm1', content: 'z'.repeat(2_000) },
+      ],
+    },
+  ]
+}
+
 const STEP_USAGE: TurnUsage = {
   input_tokens: 1_200,
   cache_creation_input_tokens: 3_000,
@@ -110,6 +172,8 @@ function engine(
   clock: MockClock
   /** What `$.session.info()` says about screen reader mode. */
   reader: { isOn: boolean }
+  /** The live conversation `$.session.messages({ as: 'api' })` gives. */
+  talk: { messages: { role: string; content: Record<string, unknown>[] }[] }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -123,6 +187,7 @@ function engine(
   const interlopers: (() => void)[] = []
   const where = { root: '/Users/me/code/shop' }
   const reader = { isOn: false }
+  const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: Date.now() })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
@@ -159,6 +224,7 @@ function engine(
   })
   on('session.root', () => ({ value: where.root }))
   on('session.info', () => ({ value: { isScreenReader: reader.isOn } }) as never)
+  on('session.messages', () => ({ value: talk.messages }) as never)
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -236,7 +302,7 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk }
 }
 
 const MINUTE = 60_000
@@ -282,7 +348,7 @@ async function step($: Engine, turnId: string, index: number) {
 }
 
 for (const surface of SURFACES) {
-  test(`${surface}: the pane shows context, its breakdown and the session`, async ($, on) => {
+  test(`${surface}: the pane shows context, plan limits and the session`, async ($, on) => {
     engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
 
@@ -293,19 +359,14 @@ for (const surface of SURFACES) {
       requestId: 'usage',
       props: paneProps(),
     } as never)
-    let context = (await ui.find({ key: 'context' }))?.text ?? ''
+    const context = (await ui.find({ key: 'context' }))?.text ?? ''
     expect(context).toContain('22%')
     expect(context).toContain('88.2k of 400k')
     expect(context).toContain('compacts at 92%')
     expect(context).toContain('Opus 5.5')
-    // The breakdown stays folded until asked for.
+    // The breakdown is on the Context tab, a press away.
     expect(context).not.toContain('Messages')
-    await ui.press({ key: 'breakdown-toggle' })
-    context = (await ui.find({ key: 'context' }))?.text ?? ''
-    expect(context).toContain('Messages')
-    expect(context).toContain('Free space')
-    expect(context).not.toContain('Autocompact buffer')
-    expect(context).not.toContain('deferred')
+    expect(context).toContain("What's filling it")
 
     expect((await ui.find({ key: 'prompt' }))?.text).toContain('Shows once you send a prompt')
     const session = (await ui.find({ key: 'session' }))?.text ?? ''
@@ -840,7 +901,7 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
-  test(`${surface}: the tabs keep live figures, history and settings apart`, async ($, on) => {
+  test(`${surface}: the tabs keep live figures, the context, history and settings apart`, async ($, on) => {
     engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const ui = await $.ui.mount({
@@ -859,10 +920,15 @@ for (const surface of SURFACES) {
     expect(await has('background')).toBe(false)
     expect(await has('history')).toBe(false)
     expect(await has('alerts')).toBe(false)
+    expect(await has('contents')).toBe(false)
+
+    await ui.press({ key: 'tab-context' })
+    expect(await has('contents')).toBe(true)
+    expect(await has('context')).toBe(false)
 
     await ui.press({ key: 'tab-history' })
     expect(await has('history')).toBe(true)
-    expect(await has('context')).toBe(false)
+    expect(await has('contents')).toBe(false)
 
     await ui.press({ key: 'tab-settings' })
     expect(await has('controls')).toBe(true)
@@ -902,6 +968,95 @@ for (const surface of SURFACES) {
     expect(drawn).toContain('100k')
     expect(drawn).not.toContain('█')
     expect(drawn).not.toContain('■')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the Context tab lists what fills the context, heaviest first`, async ($, on) => {
+    engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    await ui.press({ key: 'whats-filling' })
+
+    // The /context categories, Messages split by kind; room left and the reserve aren't content.
+    const rows = (await ui.find({ key: 'rows' }))?.text ?? ''
+    expect(rows).toContain('88.2k of 400k')
+    for (const part of ['System tools', '21.2k', 'Tool use', '17.1k', "Claude's replies", 'Attachments', 'Your messages', '1.2k']) {
+      expect(rows).toContain(part)
+    }
+    expect(rows).toContain('280k free · compacts at 92%')
+    expect(rows).not.toContain('Messages')
+    expect(rows).not.toContain('Autocompact buffer')
+    expect(rows).not.toContain('deferred')
+
+    // Each call and its result, the same file's reads together; Bash scaled to the engine's 4k.
+    const results = (await ui.find({ key: 'tool-results' }))?.text ?? ''
+    expect(results).toContain('17.1k · 5 calls')
+    expect(results).toContain('Read 12.6k · Bash 4k · read 504')
+    expect((await ui.find({ key: 'item-0' }))?.text).toContain('11k')
+    expect((await ui.find({ key: 'item-0' }))?.text).toContain('Read src/checkout/cart.ts ×2')
+    expect((await ui.find({ key: 'item-1' }))?.text).toContain('4k')
+    expect((await ui.find({ key: 'item-1' }))?.text).toContain('Bash npm test …')
+    expect((await ui.find({ key: 'item-2' }))?.text).toContain('1.6k')
+    expect((await ui.find({ key: 'item-2' }))?.text).toContain('Read ~/Desktop/shot.png')
+    expect((await ui.find({ key: 'item-3' }))?.text).toContain('read doc-7')
+    expect((await ui.find({ key: 'compact-hint' }))?.text).toContain('Tool use is 19% of the context.')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the Context tab follows the conversation as it changes`, async ($, on) => {
+    const { clock, talk } = engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    await $.command.run({ command: 'usage-pane', args: '' } as never)
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    await ui.press({ key: 'tab-context' })
+    expect((await ui.find({ key: 'tool-results' }))?.text).toContain('5 calls')
+
+    // Compacted: a summary in place of the calls. The open tab measures again within seconds.
+    talk.messages = [{ role: 'user', content: [{ type: 'text', text: 'Summary of the conversation so far' }] }]
+    await clock.advance(10_000)
+    await clock.settle()
+    expect((await ui.find({ key: 'tool-results' }))?.text).toContain('No file reads or command output in the context yet')
+    expect(await ui.find({ key: 'compact-hint' })).toBeUndefined()
+
+    // And again when a reply finishes.
+    talk.messages = conversation()
+    await $.turn.start({ text: 'again', turnId: 't1' })
+    await step($, 't1', 0)
+    await $.turn.complete({ turnId: 't1', answer: 'done', durationMs: 1_000, isAborted: false } as never)
+    expect((await ui.find({ key: 'tool-results' }))?.text).toContain('5 calls')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the Context tab says it in words for a screen reader`, async ($, on) => {
+    const { reader } = engine(on, () => 88_223)
+    reader.isOn = true
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    await ui.press({ key: 'tab-context' })
+    const drawn = JSON.stringify(await ui.drawn())
+    expect(drawn).toContain('Context, selected')
+    expect(drawn).toContain('/checkout/cart.ts')
+    expect(drawn).toContain(' · 2 times')
+    expect(drawn).not.toContain('×')
+    expect(drawn).not.toContain('━')
     await ui.unmount()
   })
 
@@ -1060,4 +1215,20 @@ test('desktop: the right-click menu has an Open Usage pane row', async ($, on) =
   await ui.press({ key: 'usage-pane' })
   expect(panes.opens).toBe(opensBefore + 1)
   await ui.unmount()
+})
+
+test('what a call worked on, and how it fits', async () => {
+  const bases = ['/Users/me/code/shop']
+  expect(targetOf('Read', { file_path: CART }, bases).label).toBe('src/checkout/cart.ts')
+  expect(targetOf('Read', { file_path: '/Users/me/notes/todo.md' }, bases).label).toBe('~/notes/todo.md')
+  expect(targetOf('Grep', { pattern: 'TODO', path: '/Users/me/code/shop/src' }, bases).label).toBe('TODO in src')
+  expect(targetOf('WebFetch', { url: 'https://www.example.com/docs/api?x=1' }, bases).label).toBe('example.com/docs/api')
+  expect(targetOf('Agent', { description: 'Explore the codebase', prompt: 'look around' }, bases).label).toBe(
+    'Explore the codebase',
+  )
+  expect(targetOf('Read', { file_path: CART }, bases).key).toBe(targetOf('Read', { file_path: CART, offset: 5 }, bases).key)
+  expect(toolName('mcp__github__get_issue')).toBe('github get_issue')
+  expect(toolName('mcp__00000000-1111-4222-8333-444444444444__read')).toBe('read')
+  expect(fitLabel('.claude-plugin/types/claude-code/index.d.ts', 24, true)).toBe('…/claude-code/index.d.ts')
+  expect(fitLabel('npm run build && npm test', 12, false)).toBe('npm run bui…')
 })

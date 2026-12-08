@@ -2,19 +2,19 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.11.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.12.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
-The pane has three tabs: **Now**, **History** and **Settings**. Click one, or press **1**, **2** or **3** while the pane has the focus.
+The pane has four tabs: **Now**, **Context**, **History** and **Settings**. Click one, or press **1** to **4** while the pane has the focus.
 
 ```text
-[ Now ]  History  Settings
+[ Now ]  Context  History  Settings
 
 CONTEXT                                22%
 ━━━━━━━━━────────────────────────────┃──
 88.2k of 400k · compacts at 92%
-Opus 5.5                    Show breakdown
+Opus 5.5                 What's filling it
 
 PLAN LIMITS
 5-hour  ━━━━━━━━━━━━━━──────────── 55%
@@ -34,7 +34,7 @@ Cache warm · expires in 4m
 
 What's happening in this session, on one screen:
 
-- **Context:** fill bar with a tick where auto-compact fires, and the model. **Show breakdown** lists what fills it by category (messages, tools, MCP, system prompt…). When the context is getting full, a **Compact now** button appears here.
+- **Context:** fill bar with a tick where auto-compact fires, and the model. **What's filling it** opens the Context tab. When the context is getting full, a **Compact now** button appears here.
 - **Plan limits:** 5-hour and weekly usage, with when each resets and where your pace takes it.
   - When a limit would run out first, an amber or red line says when: "⚠ At this pace it runs out in about 1h 20m".
   - Otherwise the reset line ends with roughly where you'll be, for example "on pace for about 64%".
@@ -54,6 +54,45 @@ What's happening in this session, on one screen:
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
 - **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm.
+
+### Context
+
+What fills the context window, so you can tell whether compacting is worth it:
+
+```text
+ Now  [ Context ]  History  Settings
+
+WHAT FILLS THE CONTEXT          88.2k of 400k
+System tools      21.2k ━━━━─────────────
+Tool use          17.1k ━━━──────────────
+Claude's replies     6k ━────────────────
+Attachments          3k ━────────────────
+Your messages      1.2k ━────────────────
+280k free · compacts at 92%
+
+TOOL RESULTS                17.1k · 5 calls
+Read 12.6k · Bash 4k · read 504
+
+  11k Read src/checkout/cart.ts ×2
+   4k Bash npm test …
+ 1.6k Read ~/Desktop/shot.png
+  504 read doc-7
+
+Tool use is 19% of the context. Compacting
+swaps the conversation for a short summary,
+which clears these.
+[ Compact now ]
+```
+
+- **What fills the context:** the categories /context lists (system prompt, tools, MCP tools, memory files and so on), with messages split into tool use, Claude's replies, your messages and attachments. Each bar is the row's share of what's in use.
+- **Tool results:** every tool call and its result still in the conversation, heaviest first: file reads, command output, searches, web pages, subagent reports and MCP results.
+  - Calls on the same target are grouped, so a file read three times shows once, as "×3".
+  - A file shows relative to the project folder, and a command by its first line.
+  - The line under the heading totals each tool.
+  - The sizes are estimates. Text counts at about 4 characters per token, and an image or document at about 1,600 tokens. Where /context itemizes a tool, its calls are scaled to match.
+- **Compact now** compacts the conversation. The line above it says how much of the context is tool use.
+
+The tab reads the conversation as the model sees it. After a compaction, a rewind or a `/clear`, it lists only what's still there. While the tab is open, it measures again every 10 seconds and after each reply.
 
 ### History
 
@@ -79,8 +118,8 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 
 ### Accessibility
 
-- **Keyboard:** every control can be reached with Tab, and **1**, **2** and **3** switch tabs.
-- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses are spelled out, for example "running: Explore the codebase", and the current tab is announced as selected.
+- **Keyboard:** every control can be reached with Tab, and **1** to **4** switch tabs.
+- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses are spelled out, for example "running: Explore the codebase", repeat calls are counted as "3 times" rather than "×3", and the current tab is announced as selected.
 - **Not colour alone:** warnings carry a ⚠ mark as well as their amber or red colour.
 
 The minimized pane shows the context %, anything running in the background, and each plan limit with the time left when it would run out.
