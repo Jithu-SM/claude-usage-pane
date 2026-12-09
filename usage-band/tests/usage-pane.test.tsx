@@ -338,6 +338,36 @@ function measured(tokens: number, fiveHour = 5) {
   } as never
 }
 
+type Drawn = { props?: Record<string, unknown>; children?: unknown[] }
+
+/** The element drawn with `key`, anywhere in a drawn tree. */
+function nodeOf(tree: unknown, key: string): Drawn | undefined {
+  if (typeof tree !== 'object' || tree === null) return undefined
+  const node = tree as Drawn
+  if (node.props?.key === key) return node
+  for (const child of Array.isArray(tree) ? tree : (node.children ?? [])) {
+    const found = nodeOf(child, key)
+    if (found !== undefined) return found
+  }
+
+  return undefined
+}
+
+const propsOf = (tree: unknown, key: string) => nodeOf(tree, key)?.props
+
+/** The colour of the text `text`, drawn on its own, anywhere in a drawn tree. */
+function colourOf(tree: unknown, text: string): unknown {
+  if (typeof tree !== 'object' || tree === null) return undefined
+  const node = tree as Drawn & { type?: string }
+  if (node.type === 'Text' && node.children?.length === 1 && node.children[0] === text) return node.props?.color ?? 'none'
+  for (const child of Array.isArray(tree) ? tree : (node.children ?? [])) {
+    const found = colourOf(child, text)
+    if (found !== undefined) return found
+  }
+
+  return undefined
+}
+
 async function step($: Engine, turnId: string, index: number) {
   const stream = $.turn.step({ turnId, index, model: 'claude-opus-5-5', messageCount: 3 } as never)
   for await (const _ of stream) {
@@ -1057,6 +1087,111 @@ for (const surface of SURFACES) {
     expect(drawn).toContain(' · 2 times')
     expect(drawn).not.toContain('×')
     expect(drawn).not.toContain('━')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the transcript lines and the chip can be switched off`, async ($, on) => {
+    const { stored } = engine(on, () => 88_223)
+    // Saved by an older or damaged copy: what isn't valid falls back to the defaults.
+    stored.set('display', { chip: 'yes', limitWarn: { amber: 90, red: 50 } })
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await step($, 't1', 0)
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    await ui.press({ key: 'tab-settings' })
+    let drawn = await ui.drawn()
+    expect(propsOf(drawn, 'show-lines')?.value).toBe('on')
+    expect(propsOf(drawn, 'show-chip')?.value).toBe('on')
+    expect(propsOf(drawn, 'warn-limits')?.value).toBe('75-90')
+    expect(propsOf(drawn, 'warn-context')?.value).toBe('auto')
+
+    await ui.select({ key: 'show-lines', value: 'off' } as never)
+    await ui.select({ key: 'show-chip', value: 'off' } as never)
+    expect(stored.get('display')).toEqual({
+      transcriptLines: false,
+      chip: false,
+      contextWarn: null,
+      limitWarn: { amber: 75, red: 90 },
+    })
+    expect((await ui.find({ key: 'display' }))?.text).toContain('Open the pane with /usage-pane')
+
+    const line = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Placed',
+      props: { id: 'p-t1', plugin: 'usage-band' },
+    } as never)
+    expect(await line.find({ key: 'prompt-usage-p-t1' })).toBeUndefined()
+    const chip = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'BesidePrompt',
+      props: { maxColumns: 30, floatRows: 0, floatColumns: 0, isWorking: false, view: {} },
+    })
+    expect(await chip.find({ key: 'usage-chip' })).toBeUndefined()
+
+    // On again: the lines come back, the earlier ones too.
+    await ui.select({ key: 'show-lines', value: 'on' } as never)
+    await ui.select({ key: 'show-chip', value: 'on' } as never)
+    expect((await line.find({ key: 'prompt-usage-p-t1' }))?.text).toContain('in')
+    expect(await chip.find({ key: 'usage-chip' })).toBeDefined()
+    drawn = await ui.drawn()
+    expect(propsOf(drawn, 'show-chip')?.value).toBe('on')
+    await line.unmount()
+    await chip.unmount()
+    await ui.unmount()
+  })
+
+  test(`${surface}: your warning levels colour the bars`, async ($, on) => {
+    const { stored } = engine(on, () => 240_000)
+    stored.set('display', {
+      transcriptLines: true,
+      chip: true,
+      contextWarn: { amber: 50, red: 70 },
+      limitWarn: { amber: 50, red: 75 },
+    })
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    // Context at 60%, the 5-hour limit at 60%: amber at the saved levels.
+    await $.session.measure(measured(240_000, 60))
+
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    // The figure beside each bar takes the bar's colour.
+    const colour = async (key: string) => colourOf(nodeOf(await ui.drawn(), key), '60%')
+    expect(await colour('context')).toBe('warning')
+    expect(await colour('limits')).toBe('warning')
+    expect(await ui.find({ key: 'compact-now-context' })).toBeDefined()
+
+    // Back to the defaults: near auto-compact (amber at 77%) and 75% for the limits.
+    await ui.press({ key: 'tab-settings' })
+    await ui.select({ key: 'warn-context', value: 'auto' } as never)
+    await ui.select({ key: 'warn-limits', value: '75-90' } as never)
+    expect((await ui.find({ key: 'display' }))?.text).toContain(
+      'Now amber at 77% and red at 87%, as auto-compact is at 92%.',
+    )
+    expect(stored.get('display')).toEqual({
+      transcriptLines: true,
+      chip: true,
+      contextWarn: null,
+      limitWarn: { amber: 75, red: 90 },
+    })
+    await ui.press({ key: 'tab-now' })
+    expect(await colour('context')).toBe('claude')
+    expect(await colour('limits')).toBe('none')
+    expect(await ui.find({ key: 'compact-now-context' })).toBeUndefined()
     await ui.unmount()
   })
 

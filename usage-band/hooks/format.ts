@@ -1,3 +1,5 @@
+import type { WarnLevels } from '../types'
+
 /** 88223 -> "88.2k", 400000 -> "400k", 1000000 -> "1M". */
 export function compact(n: number): string {
   const abs = Math.abs(n)
@@ -37,6 +39,16 @@ export type Tone = 'warning' | 'error' | undefined
 /** Amber from `warnAt`, red from `alertAt`. */
 export function toneOf(percent: number, warnAt: number, alertAt: number): Tone {
   return percent >= alertAt ? 'error' : percent >= warnAt ? 'warning' : undefined
+}
+
+/**
+ * The context bar's tone: at your levels when set, else 15 and 5 points before auto-compact, or
+ * 75% and 90% while auto-compact is off.
+ */
+export function contextToneOf(percent: number, compactPercent: number | null, levels: WarnLevels | null): Tone {
+  if (levels !== null) return toneOf(percent, levels.amber, levels.red)
+
+  return compactPercent !== null ? toneOf(percent, compactPercent - 15, compactPercent - 5) : toneOf(percent, 75, 90)
 }
 
 /** A line bar: `━` filled, `─` empty, and a `┃` tick at `markerAt` percent when it is still ahead. */

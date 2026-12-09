@@ -20,6 +20,7 @@ import type {
   ContextContents,
   Controls,
   DayUsage,
+  DisplaySettings,
   Fill,
   Handled,
   History,
@@ -29,11 +30,13 @@ import type {
   LimitTrack,
   PromptRow,
   PromptUsage,
+  WarnLevels,
   Wakeup,
 } from '../types'
 import {
   barParts,
   compact,
+  contextToneOf,
   cronLabel,
   dayKey,
   duration,
@@ -98,6 +101,31 @@ const alertStateAtom = atom(
   { contextFired: false, limitsFired: [], recent: [] },
   { shape: 'alert-state-1' },
 )
+const DEFAULT_DISPLAY: DisplaySettings = {
+  transcriptLines: true,
+  chip: true,
+  contextWarn: null,
+  limitWarn: { amber: 75, red: 90 },
+}
+const displayAtom = atom({ plugin: 'usage-band', key: 'display' } as const, DEFAULT_DISPLAY, {
+  shape: 'display-1',
+})
+/** The levels you can pick for each bar: where it turns amber, then red. */
+const CONTEXT_WARNS: readonly (WarnLevels | null)[] = [
+  null,
+  { amber: 50, red: 70 },
+  { amber: 60, red: 80 },
+  { amber: 70, red: 85 },
+  { amber: 80, red: 90 },
+  { amber: 85, red: 95 },
+]
+const LIMIT_WARNS: readonly WarnLevels[] = [
+  { amber: 50, red: 75 },
+  { amber: 60, red: 80 },
+  { amber: 75, red: 90 },
+  { amber: 80, red: 95 },
+  { amber: 90, red: 98 },
+]
 const backgroundAtom = atom(
   { plugin: 'usage-band', key: 'background' } as const,
   { tasks: [], wakeups: [] },
@@ -195,16 +223,12 @@ async function refreshContentsIfShown($: EngineInterface, staleMs = 0): Promise<
   await refreshContents($)
 }
 
-function contextColor(fill: Fill | null): Color {
+function contextColor(fill: Fill | null, levels: WarnLevels | null): Color {
   if (fill === null || fill.percent === null) return 'claude'
   const compactPercent =
     fill.compactAt !== null ? Math.round((fill.compactAt / fill.window) * 100) : null
-  const tone =
-    compactPercent !== null
-      ? toneOf(fill.percent, compactPercent - 15, compactPercent - 5)
-      : toneOf(fill.percent, 75, 90)
 
-  return tone ?? 'claude'
+  return contextToneOf(fill.percent, compactPercent, levels) ?? 'claude'
 }
 
 // ---------------------------------------------------------------------------
@@ -713,6 +737,38 @@ async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): P
   await quietly(() => $.store.set('alerts', settings))
 }
 
+function warnLevelsOf(value: unknown): WarnLevels | null {
+  const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+  const level = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= 100 ? x : null)
+  const amber = level(v.amber)
+  const red = level(v.red)
+
+  return amber !== null && red !== null && amber < red ? { amber, red } : null
+}
+
+function displaySettingsOf(value: unknown): DisplaySettings {
+  const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
+
+  return {
+    transcriptLines: typeof v.transcriptLines === 'boolean' ? v.transcriptLines : DEFAULT_DISPLAY.transcriptLines,
+    chip: typeof v.chip === 'boolean' ? v.chip : DEFAULT_DISPLAY.chip,
+    contextWarn: v.contextWarn === null ? null : (warnLevelsOf(v.contextWarn) ?? DEFAULT_DISPLAY.contextWarn),
+    limitWarn: warnLevelsOf(v.limitWarn) ?? DEFAULT_DISPLAY.limitWarn,
+  }
+}
+
+/** Saves a change to what shows and where the bars warn, for this and every later session. */
+async function saveDisplay($: EngineInterface, change: Partial<DisplaySettings>): Promise<void> {
+  const settings = { ...(await read($, displayAtom)), ...change }
+  await update($, displayAtom, () => settings)
+  await quietly(() => $.store.set('display', settings))
+}
+
+/** A pair of levels as a Select's value and label. */
+const warnValue = (w: WarnLevels | null) => (w === null ? 'auto' : `${w.amber}-${w.red}`)
+const warnLabel = (w: WarnLevels | null) =>
+  w === null ? 'Near auto-compact' : `Amber at ${w.amber}%, red at ${w.red}%`
+
 // ---------------------------------------------------------------------------
 // Usage history, kept across sessions in `$.store`
 
@@ -856,6 +912,10 @@ export const register: Register = on => {
       const saved = alertSettingsOf(await $.store.get('alerts'))
       await update($, alertSettingsAtom, () => saved)
     })
+    await quietly(async () => {
+      const saved = displaySettingsOf(await $.store.get('display'))
+      await update($, displayAtom, () => saved)
+    })
     await quietly(() => refreshAll($))
     await quietly(async () => {
       // Count cost from here: a resumed session's earlier cost is already in the history.
@@ -926,6 +986,8 @@ export const register: Register = on => {
     if (e.props.maxColumns < 14 || (e.surface !== 'desktop' && e.surface !== 'terminal')) {
       return next(e)
     }
+    const display = await read($, displayAtom)
+    if (!display.chip) return next(e)
 
     const fill = await read($, fillAtom)
     const isOpen = await read($, paneOpenAtom)
@@ -936,7 +998,7 @@ export const register: Register = on => {
       <Client
         key="usage-chip"
         module="./chip.tsx"
-        props={{ percent: fill?.percent ?? null, color: contextColor(fill), isOpen, running }}
+        props={{ percent: fill?.percent ?? null, color: contextColor(fill, display.contextWarn), isOpen, running }}
       />
     )
   })
@@ -1343,6 +1405,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Placed' }, async ($, e, next) => {
     if (e.props.plugin !== 'usage-band') return next(e)
+    if (!(await read($, displayAtom)).transcriptLines) return next(e)
     const rows: readonly PromptRow[] = await read($, rowsAtom)
     const row = rows.find(r => r.id === e.props.id)
     if (row === undefined) return next(e)
@@ -1426,6 +1489,7 @@ export const register: Register = on => {
     if (id === undefined) return next(e)
     const ended = e.props.task?.status?.toLowerCase()
     if (ended !== undefined && ENDED.has(ended)) void quietly(() => endTask($, id, ended))
+    if (!(await read($, displayAtom)).transcriptLines) return next(e)
     const agent = (await read($, agentsAtom)).find(a => a.id === id)
     const task = (await read($, backgroundAtom)).tasks.find(t => t.id === id)
     let line: string | null = null
@@ -1509,12 +1573,10 @@ export const register: Register = on => {
       fill !== null && fill.compactAt !== null
         ? Math.round((fill.compactAt / fill.window) * 100)
         : null
-    const contextTone: Tone =
-      compactPercent !== null
-        ? toneOf(percent, compactPercent - 15, compactPercent - 5)
-        : toneOf(percent, 75, 90)
+    const display = await read($, displayAtom)
+    const contextTone: Tone = contextToneOf(percent, compactPercent, display.contextWarn)
     const accent: Color = contextTone ?? 'claude'
-    const limitTones = limits.map(l => toneOf(l.percentUsed, 75, 90))
+    const limitTones = limits.map(l => toneOf(l.percentUsed, display.limitWarn.amber, display.limitWarn.red))
     const forecasts = limits.map(l => forecastOf(l, limitTracks[l.kind], now))
 
     // Bars are drawn with line characters, which a screen reader can't use: the figure beside
@@ -1983,6 +2045,61 @@ export const register: Register = on => {
       </Box>
     )
 
+    // What shows outside the pane, and where the bars turn amber and red.
+    const displaySection = () => (
+      <Box key="display" flexDirection="column" gap={1}>
+        {heading('DISPLAY')}
+        <Box flexDirection="column">
+          <Select
+            key="show-lines"
+            label="Usage lines in the transcript"
+            value={display.transcriptLines ? 'on' : 'off'}
+            options={onOff}
+            onSelect={value => saveDisplay($, { transcriptLines: value === 'on' })}
+          />
+          <Select
+            key="show-chip"
+            label="Usage chip by the message box"
+            value={display.chip ? 'on' : 'off'}
+            options={onOff}
+            onSelect={value => saveDisplay($, { chip: value === 'on' })}
+          />
+          {display.chip ? null : (
+            <Text size="footnote" dimColor wrap="wrap">
+              Open the pane with /usage-pane, or from the right-click menu in the desktop app.
+            </Text>
+          )}
+        </Box>
+        <Box flexDirection="column">
+          <Select
+            key="warn-context"
+            label="Context bar warns"
+            value={warnValue(display.contextWarn)}
+            options={CONTEXT_WARNS.map(w => ({ value: warnValue(w), label: warnLabel(w) }))}
+            onSelect={value =>
+              saveDisplay($, { contextWarn: CONTEXT_WARNS.find(w => warnValue(w) === value) ?? null })
+            }
+          />
+          {display.contextWarn === null ? (
+            <Text size="footnote" dimColor wrap="wrap">
+              {compactPercent !== null
+                ? `Now amber at ${compactPercent - 15}% and red at ${compactPercent - 5}%, as auto-compact is at ${compactPercent}%.`
+                : 'Auto-compact is off, so amber at 75% and red at 90%.'}
+            </Text>
+          ) : null}
+          <Select
+            key="warn-limits"
+            label="Plan limit bars warn"
+            value={warnValue(display.limitWarn)}
+            options={LIMIT_WARNS.map(w => ({ value: warnValue(w), label: warnLabel(w) }))}
+            onSelect={value =>
+              saveDisplay($, { limitWarn: LIMIT_WARNS.find(w => warnValue(w) === value) ?? DEFAULT_DISPLAY.limitWarn })
+            }
+          />
+        </Box>
+      </Box>
+    )
+
     const compactPercentText =
       compactPercent !== null ? ` · compacts at ${compactPercent}%` : null
 
@@ -2295,6 +2412,7 @@ export const register: Register = on => {
             />
           </Box>
             {alertsSection()}
+            {displaySection()}
           </Box>
         ) : (
           <Box key="tab-now" flexDirection="column" gap={1}>

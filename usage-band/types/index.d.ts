@@ -160,6 +160,21 @@ export type AlertSettings = {
 
 export type RaisedAlert = { text: string; tone: 'warning' | 'error'; at: number }
 
+/** Where a bar turns amber, then red, in percent. */
+export type WarnLevels = { amber: number; red: number }
+
+/** What shows outside the pane, and where the bars warn; saved for every session. */
+export type DisplaySettings = {
+  /** The usage line under each prompt's reply and under each finished task's notice. */
+  transcriptLines: boolean
+  /** The Usage chip beside the message box. */
+  chip: boolean
+  /** The context bar's levels; null: just before auto-compact (15 and 5 points ahead of it). */
+  contextWarn: WarnLevels | null
+  /** The plan limit bars' levels. */
+  limitWarn: WarnLevels
+}
+
 /** Which alerts have fired this session; each re-arms once its figure drops back. */
 export type AlertState = {
   contextFired: boolean
@@ -243,6 +258,7 @@ declare module 'claude-code' {
       background: Shaped<Background>
       alertSettings: Shaped<AlertSettings>
       alertState: Shaped<AlertState>
+      display: Shaped<DisplaySettings>
       totals: Shaped<Totals>
       costUsd: number | null
       cache: Shaped<Cache | null>

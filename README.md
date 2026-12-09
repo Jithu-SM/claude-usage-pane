@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.12.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.13.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
@@ -115,6 +115,13 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
   - at this pace a plan limit will run out within 30 minutes, 1 hour or 2 hours (default 1 hour)
 
   Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. The last few alerts are listed here, and **Test alert** shows you how one looks and sounds.
+- **Display:**
+  - **Usage lines in the transcript:** turns off the line under each prompt and the line on finished task notices. Turn it back on and the earlier lines come back too.
+  - **Usage chip by the message box:** turns off the chip. You can still open the pane with `/usage-pane`, or by right-clicking in the conversation.
+  - **Context bar warns:** where the context bar turns amber, then red. The default, **Near auto-compact**, is 15 and 5 points before auto-compact fires (75% and 90% when it's off). You can also pick fixed levels: 50 and 70%, 60 and 80%, 70 and 85%, 80 and 90%, or 85 and 95%.
+  - **Plan limit bars warn:** where the 5-hour and weekly bars turn amber, then red. Pick 50 and 75%, 60 and 80%, 75 and 90% (the default), 80 and 95%, or 90 and 98%.
+
+  The warning levels set the colours of the bars, the figures beside them and the chip, and when the **Compact now** button shows on the Now tab. Alerts keep their own levels. These choices are saved for every session too.
 
 ### Accessibility
 
@@ -142,11 +149,13 @@ It counts the main conversation only; subagent tokens appear on their task rows.
 
 Each task in the app's task list also shows its tokens and estimated cost. When a subagent or background task finishes, its notification in the transcript gets a line with the tokens and cost it used.
 
+To hide these lines, turn off **Usage lines in the transcript** on the Settings tab.
+
 ## Opening the pane
 
 It opens when a session starts. To open it again (or close it):
 
-- Click the **Usage** chip beside the message box. It also shows your context %, and `⟳2` when two things are running in the background.
+- Click the **Usage** chip beside the message box. It also shows your context %, and `⟳2` when two things are running in the background. You can turn the chip off on the Settings tab.
 - Right-click in the conversation and choose **Open Usage pane**.
 - Send `/usage-pane`.
 

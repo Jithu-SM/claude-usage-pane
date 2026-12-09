@@ -2,6 +2,16 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.13.0] - 2026-12-09
+
+### Added
+
+- A **Display** section on the Settings tab:
+  - **Usage lines in the transcript** turns off the line under each prompt and on finished task notices.
+  - **Usage chip by the message box** turns off the chip.
+  - **Context bar warns** and **Plan limit bars warn** set where each bar turns amber, then red. They also set the chip's colour and when **Compact now** shows on the Now tab.
+- These choices are saved for every session, like the alert settings.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added
@@ -128,6 +138,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.13.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.9.0...v0.10.0
