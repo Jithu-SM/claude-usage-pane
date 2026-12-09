@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.14.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.15.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
@@ -42,7 +42,7 @@ What's happening in this session, on one screen:
 - **This prompt / Last prompt:** input, cached and output tokens, requests, context growth and cost. They're live while a prompt runs, then they show the last prompt.
 - **Background:** appears only while there's background work. Each subagent is updated every 5 seconds, with:
   - its status, time running and what it's doing now
-  - its tokens, share of its context window and cost
+  - its type and model, tokens, share of its context window and cost
   - a sparkline of its token growth
 
   Background shells, monitors and workflows are listed too, from the moment Claude starts one until it finishes or is stopped. So are scheduled wake-ups, with when they fire next.
@@ -54,6 +54,11 @@ What's happening in this session, on one screen:
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
 - **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm. **Save usage report** saves a report of the session (see [Usage report](#usage-report)), and a link under it opens the last one.
+- **By model:** the session's cost split by the model that answered, most expensive first, with each model's share, tokens and whether it ran the main conversation, agents or both. When one model did everything, it's a single line, for example "All on Opus 5.5".
+  - The dollars are Claude Code's own estimate, the same one `/cost` totals. The mod has no price list of its own.
+  - Each subagent's cost is Claude Code's figure for that agent.
+  - Each prompt's cost is how far the estimate rose while it ran, less what agents added in that time. It goes to the model that answered. If a prompt changed models partway, its cost is split by each model's tokens.
+  - Spend that's neither a prompt nor an agent, such as compaction, other mods' model calls or spend from before the pane loaded, shows as **Not split**, so the rows always add up to the session total.
 
 ### Context
 
@@ -157,6 +162,7 @@ Send `/usage-report`, or press **Save usage report** in the pane's Session secti
 
 The report has:
 - **Summary:** the cost estimate, prompts, input and output tokens, context fill and each plan limit with where your pace takes it.
+- **Cost by model:** each model's cost, share, requests and tokens, and whether it ran the main conversation or agents.
 - **Costliest prompts:** the five that cost the most.
 - **Prompts:** a table with each prompt's first line, start time, tokens, cache share, requests, context growth, time taken and cost.
 - **Agents** and **Background work:** each subagent's type, model, tokens, cost and run time, and what each shell, monitor and workflow cost.

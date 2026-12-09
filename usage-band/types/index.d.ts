@@ -48,9 +48,13 @@ export type PromptUsage = {
   contextStart: number | null
   contextEnd: number | null
   model: string | null
+  /** Its tokens by the model that answered (API model id); absent for prompts sent before v0.15.0. */
+  models?: Record<string, ModelTokens>
   isAborted: boolean
   /** The session's cost estimate when the prompt started, in USD. */
   costStart: number | null
+  /** What the session's agents had cost when the prompt started; absent before v0.15.0. */
+  agentCostStart?: number | null
   /** What the prompt added to the cost estimate, once it ends. */
   costUsd: number | null
 }
@@ -100,6 +104,8 @@ export type BgAgent = {
   samples: number[]
   costUsd: number | null
   model: string | null
+  /** Its tokens by the model that answered each request; absent for agents seen before v0.15.0. */
+  models?: Record<string, ModelTokens>
 }
 
 /** A background shell, monitor or workflow, tracked from the tool call that started it. */
@@ -205,6 +211,43 @@ export type HistoryPending = DayUsage & {
 /** What the history chart's bars measure. */
 export type HistoryMetric = 'tokens' | 'cost'
 
+/** Tokens one model handled, and how many requests it answered. */
+export type ModelTokens = { input: number; cacheWrite: number; cached: number; output: number; requests: number }
+
+/** The main conversation's spend on one model: its tokens and its share of the cost estimate. */
+export type ModelSpend = ModelTokens & { costUsd: number }
+
+/** The main conversation's spend by model (API model id), over its finished prompts. */
+export type MainModels = {
+  models: Record<string, ModelSpend>
+  /** The session's cost estimate when last counted; a lower one means it started over. */
+  costMark: number | null
+}
+
+/** One row of the cost by model: a model, or the part the estimate doesn't split. */
+export type ModelRow = {
+  /** The model's name as shown ("Opus 5.5"); null for the part not split by model. */
+  model: string | null
+  /** Its cost estimate in USD; null when the session has no estimate. */
+  costUsd: number | null
+  /** Its share of the session's cost, 0 to 1; null without an estimate. */
+  share: number | null
+  /** Tokens it handled for the main conversation, and for agents. */
+  main: ModelTokens
+  agent: ModelTokens
+  /** How many agents it answered for. */
+  agents: number
+}
+
+/** The session's cost split by model, costliest first. */
+export type ModelBreakdown = {
+  rows: ModelRow[]
+  /** The session's cost estimate; null when there is none. */
+  totalUsd: number | null
+  /** The estimate includes a model with no known price, charged at another model's rates. */
+  isPriceGuessed: boolean
+}
+
 /** The pane's tabs: live figures, what fills the context, the 7-day history, and settings. */
 export type PaneTab = 'now' | 'context' | 'history' | 'settings'
 
@@ -267,6 +310,8 @@ declare module 'claude-code' {
       lastReport: Shaped<SavedReport | null>
       totals: Shaped<Totals>
       costUsd: number | null
+      costGuessed: boolean
+      mainModels: Shaped<MainModels>
       cache: Shaped<Cache | null>
       model: string | null
       controls: Shaped<Controls>

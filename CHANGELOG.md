@@ -2,6 +2,17 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.15.0] - 2026-12-09
+
+### Added
+
+- **Cost by model** in the pane's Session section: the session's cost split by the model that answered, with each model's share, tokens, and whether it ran the main conversation or agents.
+  - The dollars are Claude Code's own estimate, the one `/cost` totals, split by where they went. Agents count at their own cost. Prompts count at their rise in the estimate, less what agents added meanwhile.
+  - Anything else, such as compaction or other mods' model calls, shows as **Not split**, so the rows add up to the session total.
+  - A note appears when the estimate includes a model with no known price.
+- The usage report has a **Cost by model** table.
+- Each subagent in the Background list, and in the report, shows the model that answered it.
+
 ## [0.14.0] - 2026-12-09
 
 ### Added
@@ -150,6 +161,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.15.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.11.0...v0.12.0

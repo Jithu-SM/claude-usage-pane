@@ -5,6 +5,8 @@ import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, T
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
 import { snippet } from '../hooks/format'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
+import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
+import type { BgAgent, PromptUsage } from '../types'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -152,6 +154,14 @@ const STEP_USAGE: TurnUsage = {
   cache_read_input_tokens: 310_000,
   output_tokens: 1_300,
   model: 'claude-opus-5-5',
+}
+
+const HAIKU_USAGE: TurnUsage = {
+  input_tokens: 2_000,
+  cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 18_000,
+  output_tokens: 900,
+  model: 'claude-haiku-4-5-20251001',
 }
 
 /** Stand in for the engine beneath the plugin; returns what config.set was asked. */
@@ -1230,6 +1240,51 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
+  test(`${surface}: the session's cost splits by model`, async ($, on) => {
+    let cost = 0
+    const { agents } = engine(on, () => 88_223, () => cost)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const mount = () =>
+      $.ui.mount({ plugin: 'usage-band', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const done = (turnId: string) =>
+      $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId, reason: 'answer', usage: STEP_USAGE })
+
+    // One model did it all: a single line.
+    await $.turn.start({ text: 'plan it', turnId: 't1' })
+    await step($, 't1', 0)
+    cost = 0.5
+    await done('t1')
+    let ui = await mount()
+    expect((await ui.find({ key: 'by-model' }))?.text).toContain('All on Opus 5.5 · main conversation')
+    await ui.unmount()
+
+    // A Haiku agent runs during the next prompt: its cost is its own, not the prompt's.
+    await $.turn.start({ text: 'explore it', turnId: 't2' })
+    await step($, 't2', 0)
+    agents.push({ ...EXPLORER, model: 'haiku', cost: { usd: 0.4 }, usage: [HAIKU_USAGE, HAIKU_USAGE] } as AgentInfo)
+    cost = 1.5
+    await done('t2')
+    ui = await mount()
+    let byModel = (await ui.find({ key: 'by-model' }))?.text ?? ''
+    for (const part of ['By model', 'Opus 5.5', '~$1.10', '73%', 'main conversation', 'Haiku 4.5', '~$0.40', '27%', '1 agent']) {
+      expect(byModel).toContain(part)
+    }
+    expect(byModel.indexOf('Opus 5.5')).toBeLessThan(byModel.indexOf('Haiku 4.5'))
+    expect(byModel).not.toContain('Not split')
+    expect((await ui.find({ key: 'background' }))?.text).toContain('Explore · Haiku 4.5')
+    await ui.unmount()
+
+    // Spend outside prompts and agents (a compaction, say) stays unsplit.
+    cost = 1.8
+    await $.session.measure({ ...usage(88_223, 1.8), changed: ['cost'] } as never)
+    ui = await mount()
+    byModel = (await ui.find({ key: 'by-model' }))?.text ?? ''
+    expect(byModel).toContain('Not split')
+    expect(byModel).toContain('~$0.30')
+    expect(byModel).toContain('compaction')
+    await ui.unmount()
+  })
+
   test(`${surface}: the minimized widget is a glance`, async ($, on) => {
     engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
@@ -1444,6 +1499,11 @@ test('/usage-report saves the session\'s prompts, agents, context and cost', asy
     '| # | Started | Prompt | In | Cached | Out | Requests | Context | Took | Cost |',
     '| fix the cart checkout | 314k | 99% | 1.3k | 1 |',
     'now update \\| the docs',
+    '## Cost by model',
+    '| Model | Cost | Share | Used by | Requests | In | Cached | Out |',
+    '| Opus 5.5 | ~$0.40 | 11% | main conversation | 2 | 628k | 99% | 2.6k |',
+    '| Not split by model | ~$3.20 | 89% | compaction,',
+    "Each agent's cost is the engine's own figure for it.",
     '## Agents',
     '| Explore the codebase | Explore | Sonnet 5.5 | 45.2k | ~$0.12 |',
     '1 agent used 45.2k tokens, ~$0.12.',
@@ -1488,4 +1548,75 @@ test('report names, folders and links', async () => {
   expect(snippet('\n  fix   the cart\nmore')).toBe('fix the cart')
   expect(snippet('x'.repeat(100))).toBe(`${'x'.repeat(79)}…`)
   expect(snippet('  \n ')).toBeNull()
+})
+
+test('cost by model: splits, merges and what is left over', async () => {
+  const opus = { input: 1_000, cacheWrite: 0, cached: 0, output: 1_000, requests: 1 }
+  const haiku = { input: 4_000, cacheWrite: 0, cached: 0, output: 0, requests: 1 }
+  const cents = (n: number | null | undefined) => (n === null || n === undefined ? n : Math.round(n * 100) / 100)
+
+  // One model takes it all; two split it by their tokens' weight (output counts five times).
+  expect(splitCost({ a: opus }, 1)).toEqual({ a: 1 })
+  const split = splitCost({ a: opus, b: haiku }, 1)
+  expect([cents(split.a), cents(split.b)]).toEqual([0.6, 0.4])
+
+  // What agents added while a prompt ran comes off it; not knowing, the prompt claims none.
+  expect(cents(mainCostOf(1, 0.2, 0.6))).toBe(0.6)
+  expect(mainCostOf(0.1, 0, 0.5)).toBe(0)
+  expect(mainCostOf(1, undefined, 0.6)).toBeNull()
+
+  // An agent's model by what answered it, else the alias it was started on.
+  expect(agentModelName({ model: 'haiku', models: {} })).toBe('Haiku')
+  expect(agentModelName({ model: 'haiku', models: { 'claude-haiku-4-5-20251001': haiku } })).toBe('Haiku 4.5')
+
+  const agent: BgAgent = {
+    id: 'x',
+    description: 'look around',
+    type: 'Explore',
+    status: 'completed',
+    label: '',
+    startTime: 0,
+    endedAt: 1,
+    tokens: 4_000,
+    window: null,
+    samples: [],
+    costUsd: 0.3,
+    model: 'haiku',
+    models: { 'claude-haiku-4-5-20251001': haiku },
+  }
+  const main = {
+    models: {
+      'claude-haiku-4-5': { ...haiku, costUsd: 0.1 },
+      'claude-opus-5-5': { ...opus, costUsd: 2 },
+    },
+    costMark: 3,
+  }
+  // A dated and an undated id of one model are one row; the rest of the estimate is last.
+  const breakdown = modelBreakdown({ main, current: null, agents: [agent], costUsd: 3, isPriceGuessed: true })
+  expect(
+    breakdown.rows.map(r => [r.model, cents(r.costUsd), Math.round((r.share ?? 0) * 100), r.model !== null ? usedBy(r) : '']),
+  ).toEqual([
+    ['Opus 5.5', 2, 67, 'main conversation'],
+    ['Haiku 4.5', 0.4, 13, 'main + 1 agent'],
+    [null, 0.6, 20, ''],
+  ])
+  expect(breakdown.isPriceGuessed).toBe(true)
+
+  // Without an estimate the rows carry tokens alone, heaviest first, and nothing is left over.
+  const tokensOnly = modelBreakdown({ main, current: null, agents: [agent], costUsd: null, isPriceGuessed: false })
+  expect(tokensOnly.totalUsd).toBeNull()
+  expect(tokensOnly.rows.map(r => [r.model, r.costUsd])).toEqual([
+    ['Haiku 4.5', null],
+    ['Opus 5.5', null],
+  ])
+
+  // An estimate lower than the last one counted means /clear: the count starts over.
+  const prompt = { model: 'claude-opus-5-5', models: { 'claude-opus-5-5': opus } } as unknown as PromptUsage
+  let ledger = addPrompt(NO_MAIN_MODELS, prompt, 0.5, 0.5)
+  ledger = addPrompt(ledger, prompt, 0.25, 1)
+  expect(cents(ledger.models['claude-opus-5-5']?.costUsd)).toBe(0.75)
+  expect(ledger.models['claude-opus-5-5']?.requests).toBe(2)
+  ledger = addPrompt(ledger, prompt, 0.1, 0.1)
+  expect(cents(ledger.models['claude-opus-5-5']?.costUsd)).toBe(0.1)
+  expect(ledger.models['claude-opus-5-5']?.requests).toBe(1)
 })

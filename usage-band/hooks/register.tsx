@@ -25,6 +25,7 @@ import type {
   Handled,
   History,
   HistoryMetric,
+  MainModels,
   PaneTab,
   Limit,
   LimitTrack,
@@ -61,6 +62,19 @@ import {
 import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
 import { clockTime, fileUrl, reportFileName, reportsDir, reportText } from './report'
+import {
+  addCounts,
+  addPrompt,
+  agentCostOf,
+  agentModelName,
+  mainCostOf,
+  modelBreakdown,
+  modelsOfUsage,
+  NO_MAIN_MODELS,
+  sumTokens,
+  tokensOf as modelTokensOf,
+  usedBy,
+} from './models'
 
 /** A built-in tool's structured result, as this build declares it. */
 type ToolOut<N extends keyof BuiltinToolResults> = BuiltinToolResults[N] | undefined
@@ -82,6 +96,11 @@ const totalsAtom = atom(
   { shape: 'totals-1' },
 )
 const costAtom = atom({ plugin: 'usage-band', key: 'costUsd' } as const, null)
+/** The cost estimate includes a model with no known price. */
+const costGuessedAtom = atom({ plugin: 'usage-band', key: 'costGuessed' } as const, false)
+const mainModelsAtom = atom({ plugin: 'usage-band', key: 'mainModels' } as const, NO_MAIN_MODELS as MainModels, {
+  shape: 'main-models-1',
+})
 const cacheAtom = atom({ plugin: 'usage-band', key: 'cache' } as const, null, { shape: 'cache-1' })
 const modelAtom = atom({ plugin: 'usage-band', key: 'model' } as const, null)
 const controlsAtom = atom(
@@ -170,6 +189,8 @@ const HISTORY_DAYS_KEPT = 60
 const HISTORY_SYNC_MS = 60_000
 /** Projects drawn in their own colour; the rest share one. */
 const PROJECT_COLORS: Color[] = ['claude', 'suggestion', 'planMode', 'merged']
+/** Each model's bar in the cost by model, costliest first: the projects' colours. */
+const MODEL_COLORS = PROJECT_COLORS
 
 async function openPane($: EngineInterface): Promise<void> {
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Usage' })
@@ -242,6 +263,7 @@ async function saveReport($: EngineInterface): Promise<string> {
     model: await read($, modelAtom),
     sessionStartedAt: usage !== null && usage.startedAt > 0 ? usage.startedAt : null,
     costUsd: await read($, costAtom),
+    byModel: await modelsNow($),
     totals: await read($, totalsAtom),
     rows: await read($, rowsAtom),
     rowsKept: MAX_ROWS,
@@ -267,6 +289,17 @@ async function saveReport($: EngineInterface): Promise<string> {
     }
   }
   throw new Error('a report with that name already exists')
+}
+
+/** The session's cost by model, from the pane's figures now. */
+async function modelsNow($: EngineInterface) {
+  return modelBreakdown({
+    main: await read($, mainModelsAtom),
+    current: await read($, currentAtom),
+    agents: await read($, agentsAtom),
+    costUsd: await read($, costAtom),
+    isPriceGuessed: await read($, costGuessedAtom),
+  })
 }
 
 /** Measures again when the Context tab is on screen and what it shows is `staleMs` old. */
@@ -325,6 +358,7 @@ async function refreshAll($: EngineInterface): Promise<Fill> {
   const limits = limitsOf(usage)
   if (limits.length > 0) await setLimits($, limits)
   await update($, costAtom, () => usage.cost?.usd ?? null)
+  await update($, costGuessedAtom, () => usage.cost?.hasUnknownPrice === true)
   await update($, cacheAtom, () => cacheOf(usage))
 
   return fill
@@ -360,6 +394,7 @@ function addUsage(p: PromptUsage, u: TurnUsage): PromptUsage {
     cached: p.cached + u.cache_read_input_tokens,
     output: p.output + u.output_tokens,
     model: u.model,
+    models: addCounts(p.models, u),
   }
 }
 
@@ -428,6 +463,7 @@ function bgAgentOf(info: AgentInfo, old: BgAgent | undefined, now: number): BgAg
     samples: [...info.tokenSamples],
     costUsd: info.cost?.usd ?? null,
     model: info.model ?? null,
+    models: modelsOfUsage(info.usage),
   }
 }
 
@@ -1079,7 +1115,10 @@ export const register: Register = on => {
       categories: previous?.categories ?? [],
     }))
     if (e.rateLimits.length > 0) await setLimits($, limitsOf(e))
-    if (e.cost) await update($, costAtom, () => e.cost?.usd ?? null)
+    if (e.cost) {
+      await update($, costAtom, () => e.cost?.usd ?? null)
+      await update($, costGuessedAtom, () => e.cost?.hasUnknownPrice === true)
+    }
     await update($, cacheAtom, () => cacheOf(e))
 
     const fill = await read($, fillAtom)
@@ -1101,12 +1140,20 @@ export const register: Register = on => {
 
     let contextStart: number | null = null
     await quietly(async () => {
-      contextStart = (await $.session.usage()).context.tokens ?? null
+      const usage = await $.session.usage()
+      contextStart = usage.context.tokens ?? null
+      // The live figure: what agents added since the last measurement isn't this prompt's.
+      if (usage.cost) await update($, costAtom, () => usage.cost?.usd ?? null)
     })
     const costStart = await read($, costAtom)
+    await quietly(() => refreshAgents($))
+    const agentCostStart = agentCostOf(await read($, agentsAtom))
     const notices = noticesIn(e.text)
     const text = notices.length > 0 ? (notices.length === 1 ? 'Task notice' : `${notices.length} task notices`) : snippet(e.text)
-    const prompt = emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart, text)
+    const prompt: PromptUsage = {
+      ...emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart, text),
+      agentCostStart,
+    }
     await update($, currentAtom, () => prompt)
 
     handling = notices.length > 0 ? { turnId: e.turnId, ids: [...new Set(notices.map(n => n.id))] } : null
@@ -1184,6 +1231,9 @@ export const register: Register = on => {
         costUsd,
       }
       await update($, lastAtom, () => done)
+      // Its part of the cost by model: what it added, less what agents added meanwhile.
+      const mainCost = mainCostOf(costUsd, finished.agentCostStart, agentCostOf(await read($, agentsAtom)))
+      await update($, mainModelsAtom, m => addPrompt(m, done, mainCost, costEnd))
       await quietly(() => checkPromptCost($, done))
       if (handling !== null && handling.turnId === done.turnId) {
         const share = 1 / handling.ids.length
@@ -1609,6 +1659,13 @@ export const register: Register = on => {
     const tab = await read($, paneTabAtom)
     const contents = await read($, contentsAtom)
     const lastReport = await read($, lastReportAtom)
+    const byModel = modelBreakdown({
+      main: await read($, mainModelsAtom),
+      current,
+      agents,
+      costUsd,
+      isPriceGuessed: await read($, costGuessedAtom),
+    })
     // Screen reader mode can change at any time: read it on each draw.
     let isScreenReader = false
     try {
@@ -1795,6 +1852,7 @@ export const register: Register = on => {
             const share =
               a.window !== null && a.window > 0 ? ` (${Math.round((a.tokens / a.window) * 100)}%)` : ''
             const cost = a.costUsd !== null && a.costUsd > 0 ? ` · ${promptCost(a.costUsd)}` : ''
+            const kind = [a.type, agentModelName(a)].filter(part => part !== null && part !== '').join(' · ')
             const spark = done || isScreenReader ? '' : sparkline(a.samples)
             const doing = firstLine(a.label)
 
@@ -1814,7 +1872,7 @@ export const register: Register = on => {
                   ) : null}
                 </Box>
                 <Text size="footnote" tabular wrap="truncate-end">
-                  <Text dimColor>{`  ${a.type} · ${compact(a.tokens)}${share}${cost}`}</Text>
+                  <Text dimColor>{`  ${kind} · ${compact(a.tokens)}${share}${cost}`}</Text>
                   {spark !== '' ? <Text color="claude">{`  ${spark}`}</Text> : null}
                 </Text>
                 {!done && doing !== '' && doing !== a.description ? (
@@ -2270,6 +2328,68 @@ export const register: Register = on => {
       </Box>
     )
 
+    // The session's cost by model: one line when a single model did it all, else a row each.
+    const modelsBlock = (() => {
+      const rows = byModel.rows
+      const only = rows.length === 1 ? rows[0] : undefined
+      const guessed = byModel.isPriceGuessed ? (
+        <Text key="price-guessed" size="footnote" dimColor italic wrap="wrap">
+          A model with no known price is estimated at another model's rates.
+        </Text>
+      ) : null
+      if (rows.length === 0) return null
+      if (only !== undefined && only.model !== null) {
+        return (
+          <Box key="by-model" flexDirection="column">
+            <Text size="footnote" tabular dimColor wrap="wrap">
+              {`All on ${only.model} · ${usedBy(only)}`}
+            </Text>
+            {guessed}
+          </Box>
+        )
+      }
+      const tokenTotal = rows.reduce((n, r) => n + modelTokensOf(sumTokens(r.main, r.agent)), 0)
+      const nameWidth = Math.min(12, Math.max(...rows.map(r => (r.model ?? 'Not split').length)))
+
+      return (
+        <Box key="by-model" flexDirection="column" marginTop={1}>
+          <Text size="footnote" weight="semibold" dimColor>
+            By model
+          </Text>
+          {rows.map((r, i) => {
+            const name = r.model ?? 'Not split'
+            const tokens = modelTokensOf(sumTokens(r.main, r.agent))
+            const share = r.share ?? (tokenTotal > 0 ? tokens / tokenTotal : 0)
+            const percent = Math.round(share * 100)
+            const figure = r.costUsd !== null ? promptCost(r.costUsd) : `${compact(tokens)} tokens`
+            const note =
+              r.model === null
+                ? 'compaction, side calls, earlier runs'
+                : `${usedBy(r)}${r.costUsd !== null ? ` · ${compact(tokens)} tokens` : ''}`
+
+            return (
+              <Box key={`model-${name.replace(/[^A-Za-z0-9]/g, '-')}`} flexDirection="column">
+                <Box flexDirection="row" gap={1}>
+                  <Text mono dimColor>
+                    {(name.length > nameWidth ? `${name.slice(0, nameWidth - 1)}…` : name).padEnd(nameWidth)}
+                  </Text>
+                  {bar(percent, 10, r.model === null ? 'inactive' : (MODEL_COLORS[i % MODEL_COLORS.length] ?? 'claude'))}
+                  <Text bold tabular>
+                    {figure}
+                  </Text>
+                  <Text dimColor tabular>{`${percent}%`}</Text>
+                </Box>
+                <Text size="footnote" tabular dimColor wrap="truncate-end">
+                  {`  ${note}`}
+                </Text>
+              </Box>
+            )
+          })}
+          {guessed}
+        </Box>
+      )
+    })()
+
     const sessionBlock = (
       <Box key="session" flexDirection="column">
         {heading('SESSION', costUsd !== null ? `~${usd(costUsd)}` : undefined)}
@@ -2286,6 +2406,7 @@ export const register: Register = on => {
             </Text>
           </Text>
         ) : null}
+        {modelsBlock}
         <Box flexDirection="column" marginTop={1}>
           <Box>
             <Button key="save-report" label="Save usage report" variant="secondary" onPress={() => saveReportNow()} />

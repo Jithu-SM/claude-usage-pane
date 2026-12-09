@@ -6,6 +6,7 @@ import type {
   Fill,
   Limit,
   LimitTrack,
+  ModelBreakdown,
   PromptRow,
   PromptUsage,
   Totals,
@@ -13,6 +14,7 @@ import type {
 import { shortPath, toolName } from './contents'
 import { compact, duration, limitLabel, modelLabel, promptCost, TASK_LABELS, taskUsage, usd } from './format'
 import { aboutDuration, forecastOf } from './forecast'
+import { agentModelName, sumTokens, usedBy } from './models'
 
 /** Everything a report is written from: the pane's own figures at the moment it's saved. */
 export type ReportInput = {
@@ -23,6 +25,8 @@ export type ReportInput = {
   /** When the session began; null when unknown. */
   sessionStartedAt: number | null
   costUsd: number | null
+  /** The cost split by the model that answered. */
+  byModel: ModelBreakdown
   totals: Totals
   /** The finished prompts the mod kept, oldest first, and how many it keeps at most. */
   rows: readonly PromptRow[]
@@ -222,6 +226,49 @@ export function reportText(r: ReportInput): string {
   }
   out.push('## Summary', '', ...table(['', ''], ['l', 'l'], summary), '')
 
+  // Cost by model
+  if (r.byModel.rows.some(row => row.model !== null)) {
+    const hasCost = r.byModel.totalUsd !== null
+    out.push(
+      '## Cost by model',
+      '',
+      ...table(
+        ['Model', 'Cost', 'Share', 'Used by', 'Requests', 'In', 'Cached', 'Out'],
+        ['l', 'r', 'r', 'l', 'r', 'r', 'r', 'r'],
+        r.byModel.rows.map(row => {
+          const cost = row.costUsd !== null ? promptCost(row.costUsd) : '—'
+          const share = row.share !== null ? `${Math.round(row.share * 100)}%` : '—'
+          if (row.model === null) {
+            return ['Not split by model', cost, share, "compaction, other mods' model calls, auto mode's checks, earlier runs", '—', '—', '—', '—']
+          }
+          const t = sumTokens(row.main, row.agent)
+          const input = t.input + t.cacheWrite + t.cached
+
+          return [
+            row.model,
+            cost,
+            share,
+            usedBy(row),
+            String(t.requests),
+            compact(input),
+            input > 0 ? `${Math.round((t.cached / input) * 100)}%` : '—',
+            compact(t.output),
+          ]
+        }),
+      ),
+      '',
+    )
+    if (hasCost) {
+      out.push(
+        "Each agent's cost is the engine's own figure for it. Each prompt's is how far the session's estimate rose while it ran, less what agents added, and goes to the model that answered.",
+        '',
+      )
+    }
+    if (r.byModel.isPriceGuessed) {
+      out.push("A model with no known price is in the estimate at another model's rates.", '')
+    }
+  }
+
   // The prompts that cost the most
   const costly = prompts
     .filter(p => p.costUsd !== null && p.costUsd > 0)
@@ -263,7 +310,7 @@ export function reportText(r: ReportInput): string {
         r.agents.map(a => [
           a.description !== '' ? a.description : a.type,
           a.type,
-          a.model !== null ? modelLabel(a.model) : '—',
+          agentModelName(a) ?? '—',
           compact(a.tokens),
           a.costUsd !== null ? promptCost(a.costUsd) : '—',
           agentRan(a, now),
