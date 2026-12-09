@@ -2,6 +2,18 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.14.0] - 2026-12-09
+
+### Added
+
+- **Usage report:** `/usage-report`, or **Save usage report** in the pane's Session section, saves a Markdown summary of the session to `~/.claude/usage-reports/`. It includes:
+  - the cost estimate, tokens, context and plan limits
+  - the costliest prompts, and a table of every prompt
+  - subagents and background work
+  - what fills the context, and recent alerts
+- After saving, a link in the pane opens the report.
+- Each prompt's first line is now kept, so the report can show it.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
@@ -138,6 +150,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.14.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.10.0...v0.11.0

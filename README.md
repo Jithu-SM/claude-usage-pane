@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.13.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.14.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
@@ -53,7 +53,7 @@ What's happening in this session, on one screen:
   - the tokens and cost of the replies Claude wrote to handle its notices (split evenly when one reply handles several tasks)
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
-- **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm.
+- **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm. **Save usage report** saves a report of the session (see [Usage report](#usage-report)), and a link under it opens the last one.
 
 ### Context
 
@@ -151,6 +151,20 @@ Each task in the app's task list also shows its tokens and estimated cost. When 
 
 To hide these lines, turn off **Usage lines in the transcript** on the Settings tab.
 
+## Usage report
+
+Send `/usage-report`, or press **Save usage report** in the pane's Session section, to save a summary of the session to a Markdown file. It goes in `~/.claude/usage-reports/`, named by date, time and project, for example `2026-12-09-1432-shop.md`. Each save is a new file, so earlier reports are kept.
+
+The report has:
+- **Summary:** the cost estimate, prompts, input and output tokens, context fill and each plan limit with where your pace takes it.
+- **Costliest prompts:** the five that cost the most.
+- **Prompts:** a table with each prompt's first line, start time, tokens, cache share, requests, context growth, time taken and cost.
+- **Agents** and **Background work:** each subagent's type, model, tokens, cost and run time, and what each shell, monitor and workflow cost.
+- **What fills the context:** the Context tab's categories and largest tool results, measured as you save.
+- **Recent alerts.**
+
+It covers the prompts since the mod loaded in this session, up to the last 300. Prompts sent before version 0.14.0 show without their text. If Claude Code's folder can't be found, reports go in `.claude/usage-reports/` inside the project.
+
 ## Opening the pane
 
 It opens when a session starts. To open it again (or close it):
@@ -211,7 +225,8 @@ claude plugin uninstall usage-band@local-mods
 ## Your data
 
 - The mod sends nothing anywhere. It reads the figures Claude Code already has and makes no network requests of its own.
-- Your usage history and alert settings are saved on your computer, in Claude Code's plugin store under `~/.claude/plugins/store/`.
+- Your usage history and settings are saved on your computer, in Claude Code's plugin store under `~/.claude/plugins/store/`.
+- Usage reports are saved only when you ask, in `~/.claude/usage-reports/`. They include the first line of each prompt, so check one before you share it.
 - Costs are estimates at API list prices, not your bill. On a subscription, usage inside your plan isn't charged in dollars.
 
 ## Develop

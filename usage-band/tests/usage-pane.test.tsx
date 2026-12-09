@@ -3,6 +3,8 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
+import { snippet } from '../hooks/format'
+import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 
 const SURFACES = ['terminal', 'desktop'] as const
 
@@ -19,7 +21,7 @@ function paneProps(placement: 'dock' | 'widget' = 'dock') {
 
 function usage(tokens: number, costUsd = 3.2): SessionUsage {
   return {
-    startedAt: 0,
+    startedAt: Date.now() - 2 * 3_600_000,
     context: {
       tokens,
       window: 400_000,
@@ -168,12 +170,14 @@ function engine(
   stored: Map<string, unknown>
   /** Writes another session makes just before this one's next conditional write. */
   interlopers: (() => void)[]
-  where: { root: string }
+  where: { root: string; transcript: string }
   clock: MockClock
   /** What `$.session.info()` says about screen reader mode. */
   reader: { isOn: boolean }
   /** The live conversation `$.session.messages({ as: 'api' })` gives. */
   talk: { messages: { role: string; content: Record<string, unknown>[] }[] }
+  /** What `$.fs.write` wrote, by path. */
+  files: Map<string, string>
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -185,7 +189,8 @@ function engine(
   const stored = new Map<string, unknown>()
   const versions = new Map<string, number>()
   const interlopers: (() => void)[] = []
-  const where = { root: '/Users/me/code/shop' }
+  const where = { root: '/Users/me/code/shop', transcript: '/Users/me/.claude/projects/-Users-me-code-shop/abc123.jsonl' }
+  const files = new Map<string, string>()
   const reader = { isOn: false }
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: Date.now() })
@@ -223,7 +228,13 @@ function engine(
     return { value: e.ifVersion !== undefined ? { isSet: true, version: versions.get(e.key) } : undefined } as never
   })
   on('session.root', () => ({ value: where.root }))
-  on('session.info', () => ({ value: { isScreenReader: reader.isOn } }) as never)
+  on('session.info', () => ({ value: { isScreenReader: reader.isOn, transcriptPath: where.transcript } }) as never)
+  on('fs.write', (_, e) => {
+    if (e.ifVersion === 0 && files.has(e.path)) return { value: { isSet: false, version: 1 } } as never
+    files.set(e.path, e.text)
+
+    return { value: e.ifVersion !== undefined ? { isSet: true, version: 1 } : undefined } as never
+  })
   on('session.messages', () => ({ value: talk.messages }) as never)
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
@@ -302,7 +313,7 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk, files }
 }
 
 const MINUTE = 60_000
@@ -338,20 +349,23 @@ function measured(tokens: number, fiveHour = 5) {
   } as never
 }
 
-type Drawn = { props?: Record<string, unknown>; children?: unknown[] }
+type Drawn = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
 
-/** The element drawn with `key`, anywhere in a drawn tree. */
-function nodeOf(tree: unknown, key: string): Drawn | undefined {
+/** The first element drawn that `matches`, anywhere in a drawn tree. */
+function findNode(tree: unknown, matches: (node: Drawn) => boolean): Drawn | undefined {
   if (typeof tree !== 'object' || tree === null) return undefined
   const node = tree as Drawn
-  if (node.props?.key === key) return node
+  if (!Array.isArray(tree) && matches(node)) return node
   for (const child of Array.isArray(tree) ? tree : (node.children ?? [])) {
-    const found = nodeOf(child, key)
+    const found = findNode(child, matches)
     if (found !== undefined) return found
   }
 
   return undefined
 }
+
+/** The element drawn with `key`, anywhere in a drawn tree. */
+const nodeOf = (tree: unknown, key: string) => findNode(tree, node => node.props?.key === key)
 
 const propsOf = (tree: unknown, key: string) => nodeOf(tree, key)?.props
 
@@ -1195,6 +1209,27 @@ for (const surface of SURFACES) {
     await ui.unmount()
   })
 
+  test(`${surface}: the pane saves a usage report and links to it`, async ($, on) => {
+    const { files, toasts } = engine(on, () => 88_223)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+    const ui = await $.ui.mount({
+      plugin: 'usage-band',
+      surface,
+      component: 'Pane',
+      requestId: 'usage',
+      props: paneProps(),
+    } as never)
+    const linkIn = async () => propsOf(await ui.drawn(), 'open-report')
+    expect(await linkIn()).toBeUndefined()
+
+    await ui.press({ key: 'save-report' })
+    const [path] = [...files.keys()]
+    expect(path).toMatch(/^\/Users\/me\/\.claude\/usage-reports\/\d{4}-\d\d-\d\d-\d{4}-shop\.md$/)
+    expect(toasts.at(-1)).toBe(`Usage report saved to ${(path ?? '').replace('/Users/me', '~')}`)
+    expect(String((await linkIn())?.text)).toMatch(new RegExp(`^\\[Open the \\d\\d:\\d\\d report\\]\\(file://${path}\\)$`))
+    await ui.unmount()
+  })
+
   test(`${surface}: the minimized widget is a glance`, async ($, on) => {
     engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
@@ -1366,4 +1401,91 @@ test('what a call worked on, and how it fits', async () => {
   expect(toolName('mcp__00000000-1111-4222-8333-444444444444__read')).toBe('read')
   expect(fitLabel('.claude-plugin/types/claude-code/index.d.ts', 24, true)).toBe('…/claude-code/index.d.ts')
   expect(fitLabel('npm run build && npm test', 12, false)).toBe('npm run bui…')
+})
+
+test('/usage-report saves the session\'s prompts, agents, context and cost', async ($, on) => {
+  let cost = 3.2
+  const { files, agents } = engine(on, () => 88_223, () => cost)
+  agents.push(EXPLORER)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  const prompts: [string, string, number][] = [
+    ['t1', 'fix the cart checkout\nand its tests', 3.28],
+    ['t2', 'now update | the docs', 3.6],
+  ]
+  for (const [turnId, text, costAfter] of prompts) {
+    await $.turn.start({ text, turnId })
+    await step($, turnId, 0)
+    cost = costAfter
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId, reason: 'answer', usage: STEP_USAGE })
+  }
+
+  const answer = (await $.command.run({ command: 'usage-report', args: '' } as never)) as { text?: string }
+  const [path] = [...files.keys()]
+  expect(path).toMatch(/^\/Users\/me\/\.claude\/usage-reports\/\d{4}-\d\d-\d\d-\d{4}-shop\.md$/)
+  expect(answer.text).toBe(`Saved the usage report to ${(path ?? '').replace('/Users/me', '~')}`)
+
+  const report = files.get(path ?? '') ?? ''
+  for (const part of [
+    '# Usage report: shop',
+    ' · Opus 5.5 · session started ',
+    ' (2h 0m ago)',
+    'Project: `~/code/shop`',
+    'Covers 2 prompts since',
+    '## Summary',
+    '| Cost estimate | ~$3.60 at API prices, not a bill |',
+    '| Prompts | 2 |',
+    '| Context | 88.2k of 400k (22%), auto-compact at 92% |',
+    '| 5-hour limit | 5%, resets ',
+    '| Weekly limit | 31% |',
+    '## Costliest prompts',
+    '1. ~$0.32 · ',
+    '· now update | the docs · 314k in, 1.3k out',
+    '| # | Started | Prompt | In | Cached | Out | Requests | Context | Took | Cost |',
+    '| fix the cart checkout | 314k | 99% | 1.3k | 1 |',
+    'now update \\| the docs',
+    '## Agents',
+    '| Explore the codebase | Explore | Sonnet 5.5 | 45.2k | ~$0.12 |',
+    '1 agent used 45.2k tokens, ~$0.12.',
+    '## What fills the context',
+    '| Tool use | 17.1k |',
+    '- 11k · Read src/checkout/cart.ts ×2',
+    'not a bill',
+  ]) {
+    expect(report).toContain(part)
+  }
+  expect(report).not.toContain('## Background work')
+
+  // A second report in the same minute is a new file beside the first.
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  expect([...files.keys()][1]).toBe((path ?? '').replace(/\.md$/, '-2.md'))
+})
+
+test('a report before any prompt, in a session with no transcript', async ($, on) => {
+  const { files, where } = engine(on, () => 88_223)
+  where.transcript = ''
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  const [path] = [...files.keys()]
+  expect(path).toMatch(/^\/Users\/me\/code\/shop\/\.claude\/usage-reports\/.+-shop\.md$/)
+  const report = files.get(path ?? '') ?? ''
+  expect(report).toContain('No prompts yet in this session.')
+  expect(report).toContain('| Prompts | 0 |')
+  expect(report).not.toContain('## Prompts')
+  expect(report).not.toContain('## Costliest prompts')
+})
+
+test('report names, folders and links', async () => {
+  const at = new Date(2026, 11, 9, 14, 32).getTime()
+  expect(reportFileName(at, '/Users/me/Claude Code/Context window and token')).toBe(
+    '2026-12-09-1432-Context-window-and-token.md',
+  )
+  expect(reportFileName(at, null)).toBe('2026-12-09-1432-session.md')
+  expect(reportsDir('/Users/me/.claude/projects/-x/abc.jsonl', '/Users/me/code/shop')).toBe('/Users/me/.claude/usage-reports')
+  expect(reportsDir('C:\\Users\\me\\.claude\\projects\\x\\a.jsonl', null)).toBe('C:\\Users\\me\\.claude\\usage-reports')
+  expect(reportsDir(null, '/Users/me/code/shop')).toBe('/Users/me/code/shop/.claude/usage-reports')
+  expect(fileUrl('/Users/me/.claude/usage-reports/a b.md')).toBe('file:///Users/me/.claude/usage-reports/a%20b.md')
+  expect(snippet('\n  fix   the cart\nmore')).toBe('fix the cart')
+  expect(snippet('x'.repeat(100))).toBe(`${'x'.repeat(79)}…`)
+  expect(snippet('  \n ')).toBeNull()
 })

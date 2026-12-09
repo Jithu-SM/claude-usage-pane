@@ -31,6 +31,8 @@ export type LimitTrack = {
 /** What one prompt on the main conversation used, live while it runs. */
 export type PromptUsage = {
   turnId: string
+  /** The prompt's first line, cut short, or "Task notice"; absent for prompts sent before v0.14.0. */
+  text?: string | null
   startedAt: number
   /** null while the prompt is still running. */
   endedAt: number | null
@@ -160,6 +162,9 @@ export type AlertSettings = {
 
 export type RaisedAlert = { text: string; tone: 'warning' | 'error'; at: number }
 
+/** The last usage report saved this session. */
+export type SavedReport = { path: string; at: number }
+
 /** Where a bar turns amber, then red, in percent. */
 export type WarnLevels = { amber: number; red: number }
 
@@ -259,6 +264,7 @@ declare module 'claude-code' {
       alertSettings: Shaped<AlertSettings>
       alertState: Shaped<AlertState>
       display: Shaped<DisplaySettings>
+      lastReport: Shaped<SavedReport | null>
       totals: Shaped<Totals>
       costUsd: number | null
       cache: Shaped<Cache | null>

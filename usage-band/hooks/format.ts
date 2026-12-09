@@ -1,4 +1,4 @@
-import type { WarnLevels } from '../types'
+import type { BgTask, WarnLevels } from '../types'
 
 /** 88223 -> "88.2k", 400000 -> "400k", 1000000 -> "1M". */
 export function compact(n: number): string {
@@ -183,4 +183,39 @@ export function modelLabel(model: string): string {
 /** The first line of a model-written summary. */
 export function firstLine(text: string): string {
   return text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
+}
+
+/** A cost estimate as the pane writes it: "~$0.08", or "<$0.01" for less. */
+export function promptCost(costUsd: number): string {
+  return costUsd < 0.005 ? '<$0.01' : `~${usd(costUsd)}`
+}
+
+export const TASK_LABELS: Record<string, string> = {
+  shell: 'Shell',
+  monitor: 'Monitor',
+  workflow: 'Workflow',
+  remote_agent: 'Remote agent',
+}
+
+/** What a background task cost the conversation, part by part. */
+export function taskUsage(t: BgTask): string[] {
+  const h = t.handled
+
+  return [
+    t.agentTokens > 0 ? `agents used ${compact(t.agentTokens)} tokens` : '',
+    t.outputBytes !== null && t.outputBytes > 0 ? `output ≈${compact(Math.round(t.outputBytes / 4))} tokens` : '',
+    t.notices > 1 ? `${t.notices} notices ≈${compact(Math.round(t.noticeChars / 4))}` : '',
+    h.replies > 0
+      ? `${h.replies === 1 ? 'reply' : `${h.replies} replies`} ${compact(h.input)} in / ${compact(h.output)} out`
+      : '',
+    h.costUsd > 0 ? promptCost(h.costUsd) : '',
+  ].filter(part => part !== '')
+}
+
+/** A prompt's first line, spaces collapsed, cut to `max` characters; null when it has none. */
+export function snippet(text: string, max = 80): string | null {
+  const line = firstLine(text).replace(/\s+/g, ' ')
+  if (line === '') return null
+
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }

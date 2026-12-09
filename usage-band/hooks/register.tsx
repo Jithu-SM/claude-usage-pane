@@ -30,6 +30,7 @@ import type {
   LimitTrack,
   PromptRow,
   PromptUsage,
+  SavedReport,
   WarnLevels,
   Wakeup,
 } from '../types'
@@ -46,15 +47,20 @@ import {
   modelLabel,
   projectName,
   projectOf,
+  promptCost,
   sparkline,
+  snippet,
   stackCells,
+  TASK_LABELS,
+  taskUsage,
   toneOf,
   usd,
   windowLabel,
   type Tone,
 } from './format'
-import { PATH_TOOLS, contentsOf, fitLabel, toolName } from './contents'
+import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
+import { clockTime, fileUrl, reportFileName, reportsDir, reportText } from './report'
 
 /** A built-in tool's structured result, as this build declares it. */
 type ToolOut<N extends keyof BuiltinToolResults> = BuiltinToolResults[N] | undefined
@@ -101,6 +107,9 @@ const alertStateAtom = atom(
   { contextFired: false, limitsFired: [], recent: [] },
   { shape: 'alert-state-1' },
 )
+const lastReportAtom = atom({ plugin: 'usage-band', key: 'lastReport' } as const, null as SavedReport | null, {
+  shape: 'last-report-1',
+})
 const DEFAULT_DISPLAY: DisplaySettings = {
   transcriptLines: true,
   chip: true,
@@ -215,6 +224,51 @@ async function refreshContents($: EngineInterface): Promise<void> {
   return contentsRun
 }
 
+/**
+ * Saves a usage report of the session as Markdown, beside the session's transcripts folder
+ * (`~/.claude/usage-reports`); each save is a new file. Resolves to its path.
+ */
+async function saveReport($: EngineInterface): Promise<string> {
+  await quietly(() => refreshAll($))
+  await quietly(() => refreshContents($))
+  const now = await $.clock.now()
+  const info = await orNull(() => $.session.info())
+  const root = await orNull(() => $.session.root())
+  const usage = await orNull(() => $.session.usage())
+  const project = root !== null && root !== '' ? projectOf(root) : null
+  const text = reportText({
+    now,
+    project,
+    model: await read($, modelAtom),
+    sessionStartedAt: usage !== null && usage.startedAt > 0 ? usage.startedAt : null,
+    costUsd: await read($, costAtom),
+    totals: await read($, totalsAtom),
+    rows: await read($, rowsAtom),
+    rowsKept: MAX_ROWS,
+    current: await read($, currentAtom),
+    fill: await read($, fillAtom),
+    limits: await read($, limitsAtom),
+    limitTracks: await read($, limitTracksAtom),
+    agents: await read($, agentsAtom),
+    background: await read($, backgroundAtom),
+    contents: await read($, contentsAtom),
+    alerts: (await read($, alertStateAtom)).recent,
+  })
+  const dir = reportsDir(info?.transcriptPath || null, root)
+  const name = reportFileName(now, project)
+  // Two saves in the same minute: the second gets -2, and so on; nothing is overwritten.
+  for (let n = 1; n <= 20; n += 1) {
+    const path = `${dir}/${n === 1 ? name : name.replace(/\.md$/, `-${n}.md`)}`
+    const answer = await $.fs.write(path, text, { ifVersion: 0 })
+    if (answer.isSet) {
+      await update($, lastReportAtom, () => ({ path, at: now }))
+
+      return path
+    }
+  }
+  throw new Error('a report with that name already exists')
+}
+
 /** Measures again when the Context tab is on screen and what it shows is `staleMs` old. */
 async function refreshContentsIfShown($: EngineInterface, staleMs = 0): Promise<void> {
   if (!(await read($, paneOpenAtom)) || (await read($, paneTabAtom)) !== 'context') return
@@ -318,9 +372,11 @@ function emptyPrompt(
   startedAt: number,
   contextStart: number | null,
   costStart: number | null = null,
+  text: string | null = null,
 ): PromptUsage {
   return {
     turnId,
+    text,
     startedAt,
     endedAt: null,
     requests: 0,
@@ -343,10 +399,6 @@ function rowIdOf(turnId: string): string {
 }
 
 /** "~$0.08", or "<$0.01" for a prompt that barely moved the estimate. */
-function promptCost(costUsd: number): string {
-  return costUsd < 0.005 ? '<$0.01' : `~${usd(costUsd)}`
-}
-
 // ---------------------------------------------------------------------------
 // Background work: subagents live from $.agent.list(), the rest from each reply's end
 
@@ -519,20 +571,6 @@ function noticesIn(text: string): Notice[] {
 }
 
 /** What a background task used, as short phrases; empty before it has used anything. */
-function taskUsage(t: BgTask): string[] {
-  const h = t.handled
-
-  return [
-    t.agentTokens > 0 ? `agents used ${compact(t.agentTokens)} tokens` : '',
-    t.outputBytes !== null && t.outputBytes > 0 ? `output ≈${compact(Math.round(t.outputBytes / 4))} tokens` : '',
-    t.notices > 1 ? `${t.notices} notices ≈${compact(Math.round(t.noticeChars / 4))}` : '',
-    h.replies > 0
-      ? `${h.replies === 1 ? 'reply' : `${h.replies} replies`} ${compact(h.input)} in / ${compact(h.output)} out`
-      : '',
-    h.costUsd > 0 ? promptCost(h.costUsd) : '',
-  ].filter(part => part !== '')
-}
-
 /** "in 4m", "every weekday at 9:00 · next in 2h", or the schedule as written. */
 function wakeupWhen(w: Wakeup, now: number): string {
   const next = w.at !== null && w.at > now ? duration(w.at - now) : null
@@ -551,13 +589,6 @@ const STATUS_MARKS: Record<string, { mark: string; color?: Color }> = {
   completed: { mark: '✓', color: 'success' },
   failed: { mark: '✗', color: 'error' },
   killed: { mark: '■', color: 'warning' },
-}
-
-const TASK_LABELS: Record<string, string> = {
-  shell: 'Shell',
-  monitor: 'Monitor',
-  workflow: 'Workflow',
-  remote_agent: 'Remote agent',
 }
 
 // ---------------------------------------------------------------------------
@@ -906,6 +937,12 @@ export const register: Register = on => {
         description: 'Open the usage pane: context, prompt tokens, plan limits, auto-compact',
       }),
     )
+    await quietly(() =>
+      $.command.register({
+        name: 'usage-report',
+        description: "Save a report of this session's prompts, agents, context and cost to a Markdown file",
+      }),
+    )
     void openPane($).catch(() => undefined)
 
     await quietly(async () => {
@@ -961,6 +998,16 @@ export const register: Register = on => {
     await openPane($)
 
     return { text: 'Usage pane opened.' }
+  })
+
+  on('command.run', { command: 'usage-report' }, async $ => {
+    try {
+      const path = await saveReport($)
+
+      return { text: `Saved the usage report to ${shortPath(path, [])}` }
+    } catch (error) {
+      return { text: `Couldn't save the usage report: ${String(error)}` }
+    }
   })
 
   // -------------------------------------------------------------------------
@@ -1057,10 +1104,11 @@ export const register: Register = on => {
       contextStart = (await $.session.usage()).context.tokens ?? null
     })
     const costStart = await read($, costAtom)
-    const prompt = emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart)
+    const notices = noticesIn(e.text)
+    const text = notices.length > 0 ? (notices.length === 1 ? 'Task notice' : `${notices.length} task notices`) : snippet(e.text)
+    const prompt = emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart, text)
     await update($, currentAtom, () => prompt)
 
-    const notices = noticesIn(e.text)
     handling = notices.length > 0 ? { turnId: e.turnId, ids: [...new Set(notices.map(n => n.id))] } : null
     for (const notice of notices) {
       if (notice.ended !== null) await quietly(() => endTask($, notice.id, notice.ended ?? 'completed'))
@@ -1539,7 +1587,7 @@ export const register: Register = on => {
   // The pane
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Select } = $.ui.resolve(e)
+    const { Box, Text, Button, Select, Markdown } = $.ui.resolve(e)
     await read($, tickAtom)
     const now = await $.clock.now()
 
@@ -1560,6 +1608,7 @@ export const register: Register = on => {
     const alertState = await read($, alertStateAtom)
     const tab = await read($, paneTabAtom)
     const contents = await read($, contentsAtom)
+    const lastReport = await read($, lastReportAtom)
     // Screen reader mode can change at any time: read it on each draw.
     let isScreenReader = false
     try {
@@ -1709,6 +1758,15 @@ export const register: Register = on => {
       }
       await quietly(() => refreshAll($))
       await quietly(() => refreshContents($))
+    }
+
+    const saveReportNow = async () => {
+      try {
+        const path = await saveReport($)
+        $.ui.toast(`Usage report saved to ${shortPath(path, [])}`)
+      } catch (error) {
+        $.ui.toast(`Couldn't save the usage report: ${String(error)}`)
+      }
     }
 
     const backgroundSection = () => {
@@ -2228,6 +2286,19 @@ export const register: Register = on => {
             </Text>
           </Text>
         ) : null}
+        <Box flexDirection="column" marginTop={1}>
+          <Box>
+            <Button key="save-report" label="Save usage report" variant="secondary" onPress={() => saveReportNow()} />
+          </Box>
+          {/* A file: link opens on every surface in Markdown, where a Link takes only https. */}
+          {lastReport !== null ? (
+            <Markdown
+              key="open-report"
+              dimColor
+              text={`[Open the ${clockTime(lastReport.at)} report](${fileUrl(lastReport.path)})`}
+            />
+          ) : null}
+        </Box>
       </Box>
     )
 

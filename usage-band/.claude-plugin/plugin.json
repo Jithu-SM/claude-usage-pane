@@ -1,7 +1,7 @@
 {
   "name": "usage-band",
-  "version": "0.13.0",
-  "description": "A tabbed side pane with context fill and what fills it (the biggest file reads, command output and tool results), live prompt tokens, background tasks, session totals, plan limits with a pace forecast, auto-compact controls, usage alerts, display settings with your own warning levels and a 7-day usage history by project, plus a usage line under each prompt and token counts on each task",
+  "version": "0.14.0",
+  "description": "A tabbed side pane with context fill and what fills it (the biggest file reads, command output and tool results), live prompt tokens, background tasks, session totals, plan limits with a pace forecast, auto-compact controls, usage alerts, display settings with your own warning levels, a 7-day usage history by project and a /usage-report command that saves a session report to a Markdown file, plus a usage line under each prompt and token counts on each task",
   "author": {
     "name": "Jithu S"
   },
