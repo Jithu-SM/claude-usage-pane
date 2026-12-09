@@ -206,7 +206,13 @@ Installed at user scope, it loads in every new session.
 
 ### Update
 
-To get the latest version, run this, then start a new session:
+To get the latest version, first refresh the marketplace so Claude Code sees the new release:
+
+```bash
+claude plugin marketplace update local-mods
+```
+
+Then update the mod, and start a new session:
 
 ```bash
 claude plugin update usage-band@local-mods
