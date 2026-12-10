@@ -25,7 +25,10 @@ import type {
   Handled,
   History,
   HistoryMetric,
+  HistorySplit,
   MainModels,
+  ModelHistory,
+  ModelsPending,
   PaneTab,
   Limit,
   LimitTrack,
@@ -69,8 +72,11 @@ import {
   agentModelName,
   mainCostOf,
   modelBreakdown,
+  modelName,
   modelsOfUsage,
   NO_MAIN_MODELS,
+  promptModels,
+  splitCost,
   sumTokens,
   tokensOf as modelTokensOf,
   usedBy,
@@ -182,8 +188,18 @@ const historyPendingAtom = atom(
   { shape: 'history-pending-1' },
 )
 const historyMetricAtom = atom({ plugin: 'usage-band', key: 'historyMetric' } as const, 'tokens')
+const historySplitAtom = atom({ plugin: 'usage-band', key: 'historySplit' } as const, 'project')
+const modelHistoryAtom = atom({ plugin: 'usage-band', key: 'modelHistory' } as const, {} as ModelHistory, {
+  shape: 'model-history-1',
+})
+const NO_MODELS_PENDING: ModelsPending = { models: {}, agentCosts: {} }
+const modelsPendingAtom = atom({ plugin: 'usage-band', key: 'modelsPending' } as const, NO_MODELS_PENDING, {
+  shape: 'models-pending-1',
+})
 /** The `$.store` key every session adds its usage to. */
 const HISTORY_KEY = 'history'
+/** The `$.store` key every session adds its usage by model to (from v0.16.0). */
+const MODELS_KEY = 'historyModels'
 const HISTORY_DAYS_KEPT = 60
 /** How often a session writes what it used between prompts, and reads what others wrote. */
 const HISTORY_SYNC_MS = 60_000
@@ -486,6 +502,34 @@ async function refreshAgents($: EngineInterface): Promise<void> {
 
     return [...byId.values()].sort((a, b) => b.startTime - a.startTime).slice(0, AGENTS_KEPT)
   })
+  await countAgentCosts($, list)
+}
+
+/** Adds each rise in an agent's cost to its models' usage for the history. */
+async function countAgentCosts($: EngineInterface, list: readonly AgentInfo[]): Promise<void> {
+  await update($, modelsPendingAtom, p => {
+    let models = p.models
+    let agentCosts = p.agentCosts
+    for (const info of list) {
+      const cost = info.cost?.usd ?? 0
+      const counted = agentCosts[info.id] ?? 0
+      if (Math.abs(cost - counted) < 1e-9) continue
+      // A lower figure means its count started over (/clear): all of it is new.
+      const rise = cost > counted ? cost - counted : cost
+      const shares = splitCost(modelsOfUsage(info.usage), rise)
+      // With no request answered yet there's no model to give it to: it waits for one.
+      if (Object.keys(shares).length === 0) continue
+      models = addModelDays(models, costDays(shares))
+      agentCosts = { ...agentCosts, [info.id]: cost }
+    }
+
+    return models === p.models && agentCosts === p.agentCosts ? p : { models, agentCosts }
+  })
+}
+
+/** Dollars by model as usage with nothing but cost. */
+function costDays(costs: Readonly<Record<string, number>>): Record<string, DayUsage> {
+  return Object.fromEntries(Object.entries(costs).map(([id, costUsd]) => [id, { ...EMPTY_DAY, costUsd }]))
 }
 
 function runningCount(agents: readonly BgAgent[], background: Background): number {
@@ -863,6 +907,42 @@ function historyOf(value: unknown): History {
   return history
 }
 
+/** The stored usage by model, whatever a hand edit left there. */
+function modelHistoryOf(value: unknown): ModelHistory {
+  const days = (value as { days?: unknown } | null | undefined)?.days
+  if (typeof days !== 'object' || days === null) return {}
+  const history: ModelHistory = {}
+  for (const [day, projects] of Object.entries(days)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || typeof projects !== 'object' || projects === null) continue
+    const row: Record<string, Record<string, DayUsage>> = {}
+    for (const [project, models] of Object.entries(projects)) {
+      if (typeof models !== 'object' || models === null) continue
+      row[project] = Object.fromEntries(
+        Object.entries(models).map(([model, u]) => [model, { ...dayUsageOf(u), prompts: 0 }]),
+      )
+    }
+    history[day] = row
+  }
+
+  return history
+}
+
+/** Two sets of usage by model added (or taken away), without the models left with none. */
+function addModelDays(
+  a: Readonly<Record<string, DayUsage>>,
+  b: Readonly<Record<string, DayUsage>>,
+  sign = 1,
+): Record<string, DayUsage> {
+  const sum: Record<string, DayUsage> = { ...a }
+  for (const [model, u] of Object.entries(b)) {
+    const next = addDay(sum[model] ?? EMPTY_DAY, u, sign)
+    if (isEmptyDay(next)) delete sum[model]
+    else sum[model] = next
+  }
+
+  return sum
+}
+
 function addDay(a: DayUsage, b: DayUsage, sign = 1): DayUsage {
   return {
     input: a.input + sign * b.input,
@@ -882,7 +962,7 @@ function tokensOf(d: DayUsage): number {
 }
 
 /** Drops days older than the ones kept. */
-function pruneHistory(history: History, now: number): History {
+function pruneHistory<T>(history: Record<string, T>, now: number): Record<string, T> {
   const oldest = dayKey(now - HISTORY_DAYS_KEPT * 86_400_000)
 
   return Object.fromEntries(Object.entries(history).filter(([day]) => day >= oldest))
@@ -911,9 +991,45 @@ let historyWrites: Promise<void> = Promise.resolve()
  * With `alsoRead`, reads the history even when there is nothing to add.
  */
 function syncHistory($: EngineInterface, alsoRead = false): Promise<void> {
-  historyWrites = historyWrites.then(() => writeHistory($, alsoRead)).catch(() => undefined)
+  historyWrites = historyWrites
+    .then(async () => {
+      await quietly(() => writeHistory($, alsoRead))
+      await quietly(() => writeModelHistory($, alsoRead))
+    })
+    .catch(() => undefined)
 
   return historyWrites
+}
+
+/** The same for usage by model, under a key of its own that no older version rewrites. */
+async function writeModelHistory($: EngineInterface, alsoRead: boolean): Promise<void> {
+  const now = await $.clock.now()
+  const taken = (await read($, modelsPendingAtom)).models
+
+  if (Object.keys(taken).length === 0) {
+    if (!alsoRead) return
+    const history = pruneHistory(modelHistoryOf(await $.store.get(MODELS_KEY)), now)
+    await update($, modelHistoryAtom, () => history)
+
+    return
+  }
+
+  const project = projectOf(await $.session.root())
+  const day = dayKey(now)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(MODELS_KEY, { isVersioned: true })
+    const history = pruneHistory(modelHistoryOf(held.value), now)
+    const row = history[day] ?? {}
+    const next: ModelHistory = { ...history, [day]: { ...row, [project]: addModelDays(row[project] ?? {}, taken) } }
+    const { isSet } = await $.store.set(MODELS_KEY, { days: next }, { ifVersion: held.version })
+    if (isSet) {
+      // Usage counted while this write ran stays pending for the next one.
+      await update($, modelsPendingAtom, p => ({ ...p, models: addModelDays(p.models, taken, -1) }))
+      await update($, modelHistoryAtom, () => next)
+
+      return
+    }
+  }
 }
 
 async function writeHistory($: EngineInterface, alsoRead: boolean): Promise<void> {
@@ -961,6 +1077,11 @@ async function setHistoryMetric($: EngineInterface, metric: HistoryMetric): Prom
   await quietly(() => $.store.set('historyMetric', metric))
 }
 
+async function setHistorySplit($: EngineInterface, split: HistorySplit): Promise<void> {
+  await update($, historySplitAtom, () => split)
+  await quietly(() => $.store.set('historySplit', split))
+}
+
 export const register: Register = on => {
   /** The main-loop reply that is handling task notices, and whose. */
   let handling: { turnId: string; ids: string[] } | null = null
@@ -996,6 +1117,8 @@ export const register: Register = on => {
       await update($, historyPendingAtom, p => (p.costMark === null ? { ...p, costMark: cost } : p))
       const metric = await $.store.get('historyMetric')
       if (metric === 'tokens' || metric === 'cost') await update($, historyMetricAtom, () => metric)
+      const split = await $.store.get('historySplit')
+      if (split === 'project' || split === 'model') await update($, historySplitAtom, () => split)
     })
     void syncHistory($, true)
     await quietly(() => refreshControls($))
@@ -1004,6 +1127,19 @@ export const register: Register = on => {
       await update($, modelAtom, () => model)
     })
 
+    // Agents seen first here ran before this version counted them: the history has their cost.
+    await quietly(async () => {
+      const list = await $.agent.list()
+      await update($, modelsPendingAtom, p => {
+        const unseen = list.filter(info => p.agentCosts[info.id] === undefined)
+        if (unseen.length === 0) return p
+
+        return {
+          ...p,
+          agentCosts: { ...p.agentCosts, ...Object.fromEntries(unseen.map(info => [info.id, info.cost?.usd ?? 0])) },
+        }
+      })
+    })
     await quietly(() => refreshAgents($))
 
     $.clock.every(TICK_MS, () => {
@@ -1175,6 +1311,14 @@ export const register: Register = on => {
         cached: p.cached + u.cache_read_input_tokens,
         output: p.output + u.output_tokens,
       }))
+      const used: DayUsage = {
+        input: u.input_tokens + u.cache_creation_input_tokens,
+        cached: u.cache_read_input_tokens,
+        output: u.output_tokens,
+        costUsd: 0,
+        prompts: 0,
+      }
+      await update($, modelsPendingAtom, p => ({ ...p, models: addModelDays(p.models, { [u.model]: used }) }))
     }
 
     if (e.agentId === undefined && response.usage) {
@@ -1234,6 +1378,10 @@ export const register: Register = on => {
       // Its part of the cost by model: what it added, less what agents added meanwhile.
       const mainCost = mainCostOf(costUsd, finished.agentCostStart, agentCostOf(await read($, agentsAtom)))
       await update($, mainModelsAtom, m => addPrompt(m, done, mainCost, costEnd))
+      if (mainCost !== null && mainCost > 0) {
+        const shares = costDays(splitCost(promptModels(done), mainCost))
+        await update($, modelsPendingAtom, p => ({ ...p, models: addModelDays(p.models, shares) }))
+      }
       await quietly(() => checkPromptCost($, done))
       if (handling !== null && handling.turnId === done.turnId) {
         const share = 1 / handling.ids.length
@@ -1787,6 +1935,9 @@ export const register: Register = on => {
     const history = await read($, historyAtom)
     const historyPending = await read($, historyPendingAtom)
     const historyMetric = await read($, historyMetricAtom)
+    const historySplit = await read($, historySplitAtom)
+    const modelHistory = await read($, modelHistoryAtom)
+    const modelsPending = await read($, modelsPendingAtom)
     let project: string | null = null
     try {
       project = projectOf(await $.session.root())
@@ -1971,37 +2122,129 @@ export const register: Register = on => {
 
       const measure = (u: DayUsage) => (historyMetric === 'cost' ? u.costUsd : tokensOf(u))
       const figure = (u: DayUsage) => (historyMetric === 'cost' ? `~${usd(u.costUsd)}` : compact(tokensOf(u)))
+      const sumOf = (usages: readonly DayUsage[]) => usages.reduce((sum, u) => addDay(sum, u), EMPTY_DAY)
+      const rank = (entries: [string, DayUsage][]) =>
+        entries
+          .filter(([, u]) => !isEmptyDay(u))
+          .sort((a, b) => measure(b[1]) - measure(a[1]) || tokensOf(b[1]) - tokensOf(a[1]))
+      /** One colour in the bars: a project or model, those past the first four together, or the rest. */
+      type Group = {
+        key: string
+        name: string
+        color: Color
+        usage: DayUsage
+        /** Its part of each day, in the order of `dayRows`. */
+        days: DayUsage[]
+        isHere: boolean
+        isUnsplit: boolean
+      }
+
       const byProject = new Map<string, DayUsage>()
       for (const d of dayRows) {
         for (const [p, u] of Object.entries(d.row)) byProject.set(p, addDay(byProject.get(p) ?? EMPTY_DAY, u))
       }
-      const ranked = [...byProject.entries()]
-        .filter(([, u]) => !isEmptyDay(u))
-        .sort((a, b) => measure(b[1]) - measure(a[1]) || tokensOf(b[1]) - tokensOf(a[1]))
-      const paths = ranked.map(([p]) => p)
-      const top = ranked.slice(0, PROJECT_COLORS.length)
-      const rest = ranked.slice(PROJECT_COLORS.length)
-      const groups = [
-        ...top.map(([p, u], i) => ({
-          key: p,
-          name: projectName(p, paths),
-          color: PROJECT_COLORS[i] ?? 'inactive',
-          usage: u,
-          projects: [p],
-        })),
-        ...(rest.length > 0
-          ? [
-              {
-                key: 'others',
-                name: rest.length === 1 ? projectName(rest[0]?.[0] ?? '', paths) : `${rest.length} other projects`,
-                color: 'inactive' as Color,
-                usage: rest.reduce((sum, [, u]) => addDay(sum, u), EMPTY_DAY),
-                projects: rest.map(([p]) => p),
-              },
-            ]
-          : []),
-      ]
-      const week = ranked.reduce((sum, [, u]) => addDay(sum, u), EMPTY_DAY)
+      const ranked = rank([...byProject.entries()])
+      const week = sumOf(ranked.map(([, u]) => u))
+
+      const projectGroups = (): Group[] => {
+        const paths = ranked.map(([p]) => p)
+        const top = ranked.slice(0, PROJECT_COLORS.length)
+        const rest = ranked.slice(PROJECT_COLORS.length)
+        const groupOf = (key: string, name: string, color: Color, projects: string[]): Group => {
+          const days = dayRows.map(d => sumOf(projects.map(p => d.row[p] ?? EMPTY_DAY)))
+
+          return {
+            key,
+            name,
+            color,
+            usage: sumOf(days),
+            days,
+            isHere: project !== null && projects.includes(project),
+            isUnsplit: false,
+          }
+        }
+
+        return [
+          ...top.map(([p], i) => groupOf(p, projectName(p, paths), PROJECT_COLORS[i] ?? 'inactive', [p])),
+          ...(rest.length > 0
+            ? [
+                groupOf(
+                  'others',
+                  rest.length === 1 ? projectName(rest[0]?.[0] ?? '', paths) : `${rest.length} other projects`,
+                  'inactive',
+                  rest.map(([p]) => p),
+                ),
+              ]
+            : []),
+        ]
+      }
+
+      // Each day by model, across every project: what was saved, and today what this session
+      // hasn't written yet. The same model with and without a date in its id is one.
+      const modelGroups = (): Group[] => {
+        const dayModels = dayRows.map(d => {
+          let models: Record<string, DayUsage> = {}
+          for (const row of Object.values(modelHistory[d.key] ?? {})) models = addModelDays(models, row)
+          if (d.key === today) models = addModelDays(models, modelsPending.models)
+          const named: Record<string, DayUsage> = {}
+          for (const [id, u] of Object.entries(models)) named[modelName(id)] = addDay(named[modelName(id)] ?? EMPTY_DAY, u)
+
+          return named
+        })
+        const byModel = new Map<string, DayUsage>()
+        for (const row of dayModels) {
+          for (const [m, u] of Object.entries(row)) byModel.set(m, addDay(byModel.get(m) ?? EMPTY_DAY, u))
+        }
+        const models = rank([...byModel.entries()])
+        const top = models.slice(0, MODEL_COLORS.length)
+        const rest = models.slice(MODEL_COLORS.length)
+        const groupOf = (key: string, name: string, color: Color, names: string[]): Group => {
+          const days = dayModels.map(row => sumOf(names.map(m => row[m] ?? EMPTY_DAY)))
+
+          return { key, name, color, usage: sumOf(days), days, isHere: false, isUnsplit: false }
+        }
+        // What a day's total has beyond its models: days before v0.16.0, compaction, side calls.
+        const unsplitDays = dayRows.map((d, i) => {
+          const counted = sumOf(Object.values(dayModels[i] ?? {}))
+
+          return {
+            input: Math.max(0, d.total.input - counted.input),
+            cached: Math.max(0, d.total.cached - counted.cached),
+            output: Math.max(0, d.total.output - counted.output),
+            costUsd: Math.max(0, d.total.costUsd - counted.costUsd),
+            prompts: 0,
+          }
+        })
+        const unsplit = sumOf(unsplitDays)
+
+        return [
+          ...top.map(([m], i) => groupOf(`model-${m}`, m, MODEL_COLORS[i] ?? 'inactive', [m])),
+          ...(rest.length > 0
+            ? [
+                groupOf(
+                  'other-models',
+                  rest.length === 1 ? (rest[0]?.[0] ?? '') : `${rest.length} other models`,
+                  'inactive',
+                  rest.map(([m]) => m),
+                ),
+              ]
+            : []),
+          ...(measure(unsplit) > 0
+            ? [
+                {
+                  key: 'not-split',
+                  name: 'Not split',
+                  color: 'inactive' as Color,
+                  usage: unsplit,
+                  days: unsplitDays,
+                  isHere: false,
+                  isUnsplit: true,
+                },
+              ]
+            : []),
+        ]
+      }
+      const groups = historySplit === 'model' ? modelGroups() : projectGroups()
       const max = Math.max(0, ...dayRows.map(d => measure(d.total)))
       const valueWidth = 6
       const barWidth = Math.max(6, cells - 6 - valueWidth - 2)
@@ -2021,10 +2264,8 @@ export const register: Register = on => {
           ) : (
             <Box flexDirection="column" gap={1}>
               <Box key="days" flexDirection="column">
-                {dayRows.map(d => {
-                  const values = groups.map(g =>
-                    g.projects.reduce((n, p) => n + measure(d.row[p] ?? EMPTY_DAY), 0),
-                  )
+                {dayRows.map((d, index) => {
+                  const values = groups.map(g => measure(g.days[index] ?? EMPTY_DAY))
                   const segments = stackCells(values, max, barWidth)
                   const isToday = d.key === today
                   const isEmpty = isEmptyDay(d.total)
@@ -2040,8 +2281,8 @@ export const register: Register = on => {
                       {isScreenReader ? null : (
                         <Text mono>
                           {groups.map((g, i) => (
-                            <Text key={g.key} color={g.color}>
-                              {'█'.repeat(segments[i] ?? 0)}
+                            <Text key={g.key} color={g.color} dimColor={g.isUnsplit}>
+                              {(g.isUnsplit ? '░' : '█').repeat(segments[i] ?? 0)}
                             </Text>
                           ))}
                         </Text>
@@ -2050,16 +2291,19 @@ export const register: Register = on => {
                   )
                 })}
               </Box>
-              <Box key="projects" flexDirection="column">
+              <Box key={historySplit === 'model' ? 'models' : 'projects'} flexDirection="column">
                 {groups.map(g => {
                   const share = measure(week) > 0 ? (measure(g.usage) / measure(week)) * 100 : 0
                   const shareLabel = share > 0 && share < 1 ? '<1%' : `${Math.round(share)}%`
-                  const isHere = project !== null && g.projects.includes(project)
 
                   return (
-                    <Box key={`project-${g.key}`} flexDirection="row" gap={1}>
-                      {isScreenReader ? null : <Text color={g.color}>■</Text>}
-                      <Text bold={isHere} wrap="truncate-end">
+                    <Box key={`${historySplit}-${g.key}`} flexDirection="row" gap={1}>
+                      {isScreenReader ? null : (
+                        <Text color={g.color} dimColor={g.isUnsplit}>
+                          {g.isUnsplit ? '░' : '■'}
+                        </Text>
+                      )}
+                      <Text bold={g.isHere} dimColor={g.isUnsplit} wrap="truncate-end">
                         {g.name}
                       </Text>
                       <Text tabular dimColor wrap="truncate-end">
@@ -2068,6 +2312,11 @@ export const register: Register = on => {
                     </Box>
                   )
                 })}
+                {groups.some(g => g.isUnsplit) ? (
+                  <Text size="footnote" dimColor italic wrap="wrap">
+                    Not split: days before v0.16.0, plus compaction and other spend not tied to one model.
+                  </Text>
+                ) : null}
               </Box>
               <Select
                 key="history-metric"
@@ -2078,6 +2327,16 @@ export const register: Register = on => {
                   { value: 'cost', label: 'Cost' },
                 ]}
                 onSelect={value => setHistoryMetric($, value === 'cost' ? 'cost' : 'tokens')}
+              />
+              <Select
+                key="history-split"
+                label="Split by"
+                value={historySplit}
+                options={[
+                  { value: 'project', label: 'Project' },
+                  { value: 'model', label: 'Model' },
+                ]}
+                onSelect={value => setHistorySplit($, value === 'model' ? 'model' : 'project')}
               />
             </Box>
           )}

@@ -143,7 +143,7 @@ export function addPrompt(
 }
 
 /** "Haiku 4.5", or a model alias capitalised ("Haiku"); null when unknown. */
-function nameOf(model: string): string {
+export function modelName(model: string): string {
   const label = modelLabel(model)
 
   return label === model && !model.startsWith('claude-') ? `${model.charAt(0).toUpperCase()}${model.slice(1)}` : label
@@ -151,10 +151,10 @@ function nameOf(model: string): string {
 
 /** The model an agent ran on, by what answered its requests, else what it was started on. */
 export function agentModelName(agent: Pick<BgAgent, 'model' | 'models'>): string | null {
-  const names = [...new Set(Object.keys(agent.models ?? {}).map(nameOf))]
+  const names = [...new Set(Object.keys(agent.models ?? {}).map(modelName))]
   if (names.length > 0) return names.join(' + ')
 
-  return agent.model !== null ? nameOf(agent.model) : null
+  return agent.model !== null ? modelName(agent.model) : null
 }
 
 export type BreakdownInput = {
@@ -175,7 +175,7 @@ export function modelBreakdown(input: BreakdownInput): ModelBreakdown {
   const tallies = new Map<string, Tally>()
   // The same model with and without a date in its id is one row.
   const tally = (id: string): Tally => {
-    const name = nameOf(id)
+    const name = modelName(id)
     const found = tallies.get(name)
     if (found !== undefined) return found
     const fresh: Tally = { main: NO_TOKENS, agent: NO_TOKENS, agentIds: new Set(), costUsd: 0 }

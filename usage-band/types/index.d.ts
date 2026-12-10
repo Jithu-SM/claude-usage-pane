@@ -211,6 +211,24 @@ export type HistoryPending = DayUsage & {
 /** What the history chart's bars measure. */
 export type HistoryMetric = 'tokens' | 'cost'
 
+/** What the history chart's bars are split by: each project, or each model. */
+export type HistorySplit = 'project' | 'model'
+
+/**
+ * Usage by model kept across sessions: local date (YYYY-MM-DD) → project folder → model id
+ * (as the API names it) → usage, its `prompts` always 0. Kept apart from History, which an
+ * older version of the mod rewrites whole.
+ */
+export type ModelHistory = Record<string, Record<string, Record<string, DayUsage>>>
+
+/** This session's usage by model not yet written to the shared model history. */
+export type ModelsPending = {
+  /** Model id → usage. */
+  models: Record<string, DayUsage>
+  /** Each agent's cost as last counted, so each rise in it is counted once. */
+  agentCosts: Record<string, number>
+}
+
 /** Tokens one model handled, and how many requests it answered. */
 export type ModelTokens = { input: number; cacheWrite: number; cached: number; output: number; requests: number }
 
@@ -294,6 +312,9 @@ declare module 'claude-code' {
       history: Shaped<History>
       historyPending: Shaped<HistoryPending>
       historyMetric: HistoryMetric
+      historySplit: HistorySplit
+      modelHistory: Shaped<ModelHistory>
+      modelsPending: Shaped<ModelsPending>
       paneTab: PaneTab
       contents: Shaped<ContextContents | null>
       fill: Shaped<Fill | null>

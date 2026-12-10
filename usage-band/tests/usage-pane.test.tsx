@@ -345,6 +345,10 @@ function localDay(daysAgo = 0): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+type StoredModels = {
+  days: Record<string, Record<string, Record<string, { input: number; cached: number; output: number; costUsd: number; prompts: number }>>>
+}
+
 type StoredHistory = { days: Record<string, Record<string, { input: number; cached: number; output: number; costUsd: number; prompts: number }>> }
 
 /** The engine's measurement after a reply, at `tokens` in a 400k window. */
@@ -876,6 +880,93 @@ for (const surface of SURFACES) {
     expect(stored.get('historyMetric')).toBe('cost')
     history = (await ui.find({ key: 'history' }))?.text ?? ''
     expect(history).toContain('~$1.50')
+    await ui.unmount()
+  })
+
+  test(`${surface}: the history splits each day by model`, async ($, on) => {
+    let cost = 3.2
+    const { stored, agents, interlopers, reader } = engine(on, () => 88_223, () => cost)
+    const garden = { input: 1_000, cached: 90_000, output: 9_000, costUsd: 0.3 }
+    stored.set('history', {
+      days: {
+        // Yesterday was before usage was kept by model.
+        [localDay(1)]: {
+          '/Users/me/code/garden': { input: 50_000, cached: 900_000, output: 20_000, costUsd: 2.5, prompts: 4 },
+        },
+        [localDay(0)]: { '/Users/me/code/garden': { ...garden, prompts: 1 } },
+      },
+    })
+    // An agent from before this version loaded is in the history already: only its rises count.
+    agents.push({ ...EXPLORER, id: 'a0', cost: { usd: 0.9 }, usage: [HAIKU_USAGE] } as AgentInfo)
+    await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+    await $.turn.start({ text: 'explore the cart', turnId: 't1' })
+    await step($, 't1', 0)
+    agents.push({ ...EXPLORER, id: 'a1', model: 'haiku', cost: { usd: 0.4 }, usage: [HAIKU_USAGE] } as AgentInfo)
+    // Another session writes its usage by model just as this one does.
+    interlopers.push(
+      () => undefined,
+      () => {
+        const held = stored.get('historyModels') as StoredModels | undefined
+        stored.set('historyModels', {
+          days: {
+            ...held?.days,
+            [localDay(0)]: {
+              ...held?.days[localDay(0)],
+              '/Users/me/code/garden': { 'claude-sonnet-5-5': { ...garden, prompts: 0 } },
+            },
+          },
+        })
+      },
+    )
+    cost = 4.7
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+
+    const today = (stored.get('historyModels') as StoredModels).days[localDay(0)]
+    const opus = today?.['/Users/me/code/shop']?.['claude-opus-5-5']
+    expect([opus?.input, opus?.cached, opus?.output]).toEqual([4_200, 310_000, 1_300])
+    // The prompt's rise of $1.50 less the $0.40 the agent added while it ran.
+    expect(Math.round((opus?.costUsd ?? 0) * 100)).toBe(110)
+    expect(Math.round((today?.['/Users/me/code/shop']?.['claude-haiku-4-5-20251001']?.costUsd ?? 0) * 100)).toBe(40)
+    expect(today?.['/Users/me/code/garden']?.['claude-sonnet-5-5']?.cached).toBe(90_000)
+    // The project history is written as before.
+    expect((stored.get('history') as StoredHistory).days[localDay(0)]?.['/Users/me/code/shop']?.prompts).toBe(1)
+
+    const mount = () =>
+      $.ui.mount({ plugin: 'usage-band', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    let ui = await mount()
+    await ui.press({ key: 'tab-history' })
+    await ui.select({ key: 'history-metric', value: 'cost' } as never)
+    await ui.select({ key: 'history-split', value: 'model' } as never)
+    expect(stored.get('historySplit')).toBe('model')
+    let models = (await ui.find({ key: 'models' }))?.text ?? ''
+    for (const part of [
+      'Opus 5.5',
+      '26% · 316k · ~$1.10',
+      'Haiku 4.5',
+      '9% · 0 · ~$0.40',
+      'Sonnet 5.5',
+      '7% · 100k · ~$0.30',
+      'Not split',
+      '58% · 970k · ~$2.50',
+      'Not split: days before v0.16.0',
+    ]) {
+      expect(models).toContain(part)
+    }
+    expect(models.indexOf('Opus 5.5')).toBeLessThan(models.indexOf('Haiku 4.5'))
+    expect(models.indexOf('Sonnet 5.5')).toBeLessThan(models.indexOf('Not split'))
+    expect((await ui.find({ key: 'days' }))?.text).toContain('░')
+    await ui.unmount()
+
+    // In words for a screen reader, and back to projects.
+    reader.isOn = true
+    ui = await mount()
+    expect((await ui.find({ key: 'days' }))?.text).not.toContain('░')
+    models = (await ui.find({ key: 'models' }))?.text ?? ''
+    expect(models).toContain('Not split')
+    await ui.select({ key: 'history-split', value: 'project' } as never)
+    expect(stored.get('historySplit')).toBe('project')
+    expect((await ui.find({ key: 'projects' }))?.text).toContain('garden')
     await ui.unmount()
   })
 

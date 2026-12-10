@@ -2,6 +2,16 @@
 
 All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
 
+## [0.16.0] - 2026-12-10
+
+### Added
+
+- **Split by** on the History tab switches each day's bar between projects and models. The list under the chart then gives each model's share of the week, with its tokens and cost.
+  - Model costs follow the same rules as the Session section's **By model** list.
+  - A grey **Not split** part covers days before this version, compaction, and other spend not tied to one model, so each day adds up to the same total as by project.
+- Usage by model is saved under its own key (`historyModels`), by day, project and model. It's merged across sessions and kept for 60 days. A session still running an older version can't erase it.
+- The **Split by** choice is saved for every session.
+
 ## [0.15.0] - 2026-12-09
 
 ### Added
@@ -161,6 +171,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[0.16.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.12.0...v0.13.0

@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.15.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 0.16.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 ## The Usage pane
 
@@ -101,14 +101,16 @@ The tab reads the conversation as the model sees it. After a compaction, a rewin
 
 ### History
 
-A bar chart of the last 7 days, one bar per day, split into a colour for each project. The heading gives the week's tokens, cost and prompts.
+A bar chart of the last 7 days, one bar per day, split into a colour for each project or model. The heading gives the week's tokens, cost and prompts.
 
 - **Bars show** switches the bars between tokens and cost.
-- A list gives each project's share of the week, with its tokens and cost.
+- **Split by** switches the colours between projects and models.
+- A list gives each project's or model's share of the week, with its tokens and cost. The four biggest get a colour of their own, and the rest share one.
+- By model, each day's grey **Not split** part is whatever its total has beyond what was counted by model: days before version 0.16.0, compaction, and other spend not tied to one model. Model costs are split the same way as in the Session section's **By model** list.
 - Every session adds what it uses, including its subagents and background work, so the chart covers all your sessions, not just the open one.
 - A worktree counts as its repository.
 
-The history is kept for 60 days. It starts when you install version 0.9.0, so earlier days stay empty.
+The history is kept for 60 days. It starts when you install version 0.9.0, so earlier days stay empty. Usage by model starts with version 0.16.0 and is saved separately, so a session still running an older version can't erase it.
 
 ### Settings
 
