@@ -1,8 +1,10 @@
 # Usage pane (Claude Code mod)
 
-A Claude Code mod, `usage-band`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
+A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 0.16.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.0.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+
+Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
 ## The Usage pane
 
@@ -195,13 +197,13 @@ The pane and the transcript lines appear in the terminal too.
 At the prompt of a Claude Code terminal session:
 
 ```text
-/plugin install usage-band --marketplace Jithu-SM/claude-usage-pane
+/plugin install usage-pane --marketplace Jithu-SM/claude-usage-pane
 ```
 
 Or from a shell:
 
 ```bash
-claude plugin install usage-band --marketplace Jithu-SM/claude-usage-pane
+claude plugin install usage-pane --marketplace Jithu-SM/claude-usage-pane
 ```
 
 In the desktop app, `/plugin` doesn't run. Instead:
@@ -223,50 +225,86 @@ claude plugin marketplace update local-mods
 Then update the mod, and start a new session:
 
 ```bash
-claude plugin update usage-band@local-mods
+claude plugin update usage-pane@local-mods
 ```
 
 ### Turn it off or remove it
 
 ```bash
-claude plugin disable usage-band@local-mods
+claude plugin disable usage-pane@local-mods
 ```
+
+```bash
+claude plugin uninstall usage-pane@local-mods
+```
+
+### Coming from usage-band
+
+Claude Code can't rename a mod you've installed, so moving to the new name takes one install and one uninstall. Your usage history and settings come with you.
+
+First refresh the marketplace, so Claude Code sees the new name:
+
+```bash
+claude plugin marketplace update local-mods
+```
+
+Install the mod under its new name:
+
+```bash
+claude plugin install usage-pane@local-mods
+```
+
+Then remove the old one:
 
 ```bash
 claude plugin uninstall usage-band@local-mods
 ```
 
+In the desktop app, use **+** next to the prompt box, then **Plugins**: add **usage-pane** and remove **usage-band**.
+
+Start a new session. The first time `usage-pane` starts, it reads what `usage-band` saved and brings over:
+- your 7-day history, by project and by model
+- your alert and display settings
+- your Bars show and Split by choices
+
+A toast says when it has done so. It looks only once, and it never overwrites anything `usage-pane` has saved itself.
+
+If you update `usage-band` instead, you get its last version, 1.0.0. It doesn't show the pane. It shows a toast each session pointing to the new name, and `/usage-band` prints the two commands above.
+
 ## Your data
 
 - The mod sends nothing anywhere. It reads the figures Claude Code already has and makes no network requests of its own.
 - Your usage history and settings are saved on your computer, in Claude Code's plugin store under `~/.claude/plugins/store/`.
+- On its first start, the mod reads the file `usage-band` saved in that folder, if there is one, to bring your history and settings over. It reads nothing else there.
 - Usage reports are saved only when you ask, in `~/.claude/usage-reports/`. They include the first line of each prompt, so check one before you share it.
 - Costs are estimates at API list prices, not your bill. On a subscription, usage inside your plan isn't charged in dollars.
 
 ## Develop
 
-Install it from a local clone instead, and Claude Code reads it straight from `usage-band/`. After an edit, run `/reload-plugins` in a session or start a new one.
+Install it from a local clone instead, and Claude Code reads it straight from `usage-pane/`. After an edit, run `/reload-plugins` in a session or start a new one.
 
 ```bash
-claude plugin validate usage-band
+claude plugin validate usage-pane
 ```
 
 ```bash
-claude plugin test usage-band
+claude plugin test usage-pane
 ```
 
 If `claude` on your PATH is older than the desktop app's engine, tests for the chip beside the message box fail there. Run them with the app's bundled `claude` instead (under `~/Library/Application Support/Claude/claude-code/<version>/`).
 
-To type-check, you first need the types Claude Code writes into `usage-band/.claude-plugin/types/`. It writes them when it loads the mod from a development folder, so start one session like this:
+To type-check, you first need the types Claude Code writes into `usage-pane/.claude-plugin/types/`. It writes them when it loads the mod from a development folder, so start one session like this:
 
 ```bash
-claude --plugin-dir usage-band
+claude --plugin-dir usage-pane
 ```
 
 Then type-check with:
 
 ```bash
-npx -p typescript tsc -p usage-band
+npx -p typescript tsc -p usage-pane
 ```
 
-For a release, raise `version` in `usage-band/.claude-plugin/plugin.json` and the version line at the top of this README. Then add an entry to [CHANGELOG.md](CHANGELOG.md).
+For a release, raise `version` in `usage-pane/.claude-plugin/plugin.json` and the version line at the top of this README. Then add an entry to [CHANGELOG.md](CHANGELOG.md).
+
+`usage-band/` holds the old name's last version, which only points to `usage-pane`. It stays in the marketplace so existing installs can update and be told about the new name.

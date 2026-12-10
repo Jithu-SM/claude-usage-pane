@@ -1,4 +1,5 @@
 .DS_Store
 *.log
-# Written by Claude Code when it loads the mod
+# Written by Claude Code when it loads a mod
+usage-pane/.claude-plugin/types/
 usage-band/.claude-plugin/types/

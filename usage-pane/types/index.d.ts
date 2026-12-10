@@ -308,7 +308,7 @@ export type ContextContents = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'usage-band': {
+    'usage-pane': {
       history: Shaped<History>
       historyPending: Shaped<HistoryPending>
       historyMetric: HistoryMetric

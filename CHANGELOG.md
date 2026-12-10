@@ -1,6 +1,24 @@
 # Changelog
 
-All notable changes to the `usage-band` mod. Versions follow [semantic versioning](https://semver.org).
+All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
+
+## [1.0.0] - 2026-12-10
+
+### Changed
+
+- **Renamed `usage-pane`**, to match the repository, the `/usage-pane` command and the pane it adds. The old name came from version 0.1.0, when the mod was a band above the message box.
+  - Install it as `usage-pane@local-mods`, and update, disable or remove it under that name.
+  - The mod's folder in the repository is now `usage-pane/`.
+
+### Added
+
+- **Brings over what usage-band saved.** Claude Code keeps each mod's saved data under the mod's name, so on its first start `usage-pane` reads usage-band's store file and copies over:
+  - the history, by project and by model
+  - the alert and display settings
+  - the Bars show and Split by choices
+
+  It fills in only what's missing, looks only once, and shows a toast when it has brought something over.
+- **A last `usage-band` 1.0.0** stays in the marketplace, so updating under the old name still works. It doesn't show the pane. It shows a toast each session pointing to `usage-pane`, and `/usage-band` prints the commands that move you over. See [Coming from usage-band](README.md#coming-from-usage-band).
 
 ## [0.16.0] - 2026-12-10
 
@@ -171,6 +189,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.0.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.16.0...v1.0.0
 [0.16.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.13.0...v0.14.0

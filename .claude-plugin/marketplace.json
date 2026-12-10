@@ -4,12 +4,17 @@
     "name": "Jithu S"
   },
   "metadata": {
-    "description": "A Claude Code mod that shows context, per-prompt tokens, plan limits and auto-compact controls"
+    "description": "Usage pane: a Claude Code mod that shows context fill and what fills it, prompt tokens, cost by model, plan limits and a usage history"
   },
   "plugins": [
     {
+      "name": "usage-pane",
+      "source": "./usage-pane"
+    },
+    {
       "name": "usage-band",
-      "source": "./usage-band"
+      "source": "./usage-band",
+      "description": "The old name of usage-pane, kept so existing installs are told how to move over. Install usage-pane instead."
     }
   ]
 }

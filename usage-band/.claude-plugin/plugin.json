@@ -1,10 +1,9 @@
 {
   "name": "usage-band",
-  "version": "0.16.0",
-  "description": "A tabbed side pane with context fill and what fills it (the biggest file reads, command output and tool results), live prompt tokens, background tasks, session totals with the cost split by model, plan limits with a pace forecast, auto-compact controls, usage alerts, display settings with your own warning levels, a 7-day usage history by project or model and a /usage-report command that saves a session report to a Markdown file, plus a usage line under each prompt and token counts on each task",
+  "version": "1.0.0",
+  "description": "Renamed usage-pane in v1.0.0. This last version of usage-band only tells you how to move over: install usage-pane@local-mods, which brings your usage history and settings with it, then uninstall usage-band",
   "author": {
     "name": "Jithu S"
   },
-  "license": "MIT",
-  "types": "./types/index.d.ts"
+  "license": "MIT"
 }

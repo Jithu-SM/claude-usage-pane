@@ -5,6 +5,7 @@ import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, T
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
 import { snippet } from '../hooks/format'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
+import { marketplaceOf, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
 import type { BgAgent, PromptUsage } from '../types'
 
@@ -188,6 +189,8 @@ function engine(
   talk: { messages: { role: string; content: Record<string, unknown>[] }[] }
   /** What `$.fs.write` wrote, by path. */
   files: Map<string, string>
+  /** Files on disk beyond the mod's own, by absolute path: what `$.fs.exists`, `list` and `read` find. */
+  disk: Map<string, string>
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -201,6 +204,7 @@ function engine(
   const interlopers: (() => void)[] = []
   const where = { root: '/Users/me/code/shop', transcript: '/Users/me/.claude/projects/-Users-me-code-shop/abc123.jsonl' }
   const files = new Map<string, string>()
+  const disk = new Map<string, string>()
   const reader = { isOn: false }
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: Date.now() })
@@ -219,21 +223,23 @@ function engine(
 
     return { value: { isSent: true, channel: 'auto' } } as never
   })
+  // A value a test saved beforehand stands at version 1.
+  const versionOf = (key: string) => versions.get(key) ?? (stored.has(key) ? 1 : 0)
   on('store.get', (_, e) =>
-    e.isVersioned ? { value: stored.get(e.key), version: versions.get(e.key) ?? 0 } : { value: stored.get(e.key) },
+    e.isVersioned ? { value: stored.get(e.key), version: versionOf(e.key) } : { value: stored.get(e.key) },
   )
   on('store.set', (_, e) => {
     if (e.ifVersion !== undefined) {
       const interloper = interlopers.shift()
       if (interloper !== undefined) {
         interloper()
-        versions.set(e.key, (versions.get(e.key) ?? 0) + 1)
+        versions.set(e.key, versionOf(e.key) + 1)
       }
-      const version = versions.get(e.key) ?? 0
+      const version = versionOf(e.key)
       if (e.ifVersion !== version) return { value: { isSet: false, version } } as never
     }
     stored.set(e.key, e.value)
-    versions.set(e.key, (versions.get(e.key) ?? 0) + 1)
+    versions.set(e.key, versionOf(e.key) + 1)
 
     return { value: e.ifVersion !== undefined ? { isSet: true, version: versions.get(e.key) } : undefined } as never
   })
@@ -246,6 +252,18 @@ function engine(
     return { value: e.ifVersion !== undefined ? { isSet: true, version: 1 } : undefined } as never
   })
   on('session.messages', () => ({ value: talk.messages }) as never)
+  on('fs.exists', (_, e) => ({ value: [...disk.keys()].some(path => path === e.path || path.startsWith(`${e.path}/`)) }) as never)
+  on('fs.list', (_, e) => ({
+    value: [...disk.keys()]
+      .filter(path => path.startsWith(`${e.path}/`) && !path.slice(e.path.length + 1).includes('/'))
+      .map(path => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 0, mtimeMs: 0, isLink: false })),
+  }) as never)
+  on('fs.read', (_, e) => {
+    const text = disk.get(e.path)
+    if (text === undefined) throw new Error(`ENOENT: ${e.path}`)
+
+    return { value: text } as never
+  })
   on('agent.list', () => ({ value: [...agents] }))
   on('classic.Stop', () => ({}) as never)
   on('prompt.submit', (_, e) => ({ text: e.text }))
@@ -323,7 +341,7 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk, files }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk, files, disk }
 }
 
 const MINUTE = 60_000
@@ -411,7 +429,7 @@ for (const surface of SURFACES) {
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -448,7 +466,7 @@ for (const surface of SURFACES) {
 
     const mount = () =>
       $.ui.mount({
-        plugin: 'usage-band',
+        plugin: 'usage-pane',
         surface,
         component: 'Pane',
         requestId: 'usage',
@@ -503,10 +521,10 @@ for (const surface of SURFACES) {
     expect(places).toEqual(['p-t1'])
 
     const row = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Placed',
-      props: { id: 'p-t1', plugin: 'usage-band' },
+      props: { id: 'p-t1', plugin: 'usage-pane' },
     } as never)
     const line = (await row.find({ key: 'prompt-usage-p-t1' }))?.text ?? ''
     expect(line).toContain('628k in')
@@ -519,7 +537,7 @@ for (const surface of SURFACES) {
 
     // The pane's last prompt shows the same cost.
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -530,7 +548,7 @@ for (const surface of SURFACES) {
 
     // Another plugin's placed row is left alone.
     const other = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Placed',
       props: { id: 'p-t1', plugin: 'someone-else' },
@@ -546,7 +564,7 @@ for (const surface of SURFACES) {
     await $.classic.Stop(STOP_WITH_WORK as never)
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -575,7 +593,7 @@ for (const surface of SURFACES) {
       $.prompt.submit({ text, wait: false, origin: { kind } } as never)
     const mount = () =>
       $.ui.mount({
-        plugin: 'usage-band',
+        plugin: 'usage-pane',
         surface,
         component: 'Pane',
         requestId: 'usage',
@@ -635,7 +653,7 @@ for (const surface of SURFACES) {
       $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
     const mount = () =>
       $.ui.mount({
-        plugin: 'usage-band',
+        plugin: 'usage-pane',
         surface,
         component: 'Pane',
         requestId: 'usage',
@@ -735,7 +753,7 @@ for (const surface of SURFACES) {
     expect(toasts).toEqual(['⚠ Context 73% full · auto-compact at 92%'])
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -822,7 +840,7 @@ for (const surface of SURFACES) {
     expect(days[localDay(90)]).toBeUndefined()
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -845,7 +863,7 @@ for (const surface of SURFACES) {
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const mount = () =>
       $.ui.mount({
-        plugin: 'usage-band',
+        plugin: 'usage-pane',
         surface,
         component: 'Pane',
         requestId: 'usage',
@@ -933,7 +951,7 @@ for (const surface of SURFACES) {
     expect((stored.get('history') as StoredHistory).days[localDay(0)]?.['/Users/me/code/shop']?.prompts).toBe(1)
 
     const mount = () =>
-      $.ui.mount({ plugin: 'usage-band', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+      $.ui.mount({ plugin: 'usage-pane', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
     let ui = await mount()
     await ui.press({ key: 'tab-history' })
     await ui.select({ key: 'history-metric', value: 'cost' } as never)
@@ -977,7 +995,7 @@ for (const surface of SURFACES) {
     const resetsAt = clock.now() + 150 * MINUTE
     const mount = (placement: 'dock' | 'widget' = 'dock') =>
       $.ui.mount({
-        plugin: 'usage-band',
+        plugin: 'usage-pane',
         surface,
         component: 'Pane',
         requestId: 'usage',
@@ -1030,7 +1048,7 @@ for (const surface of SURFACES) {
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1050,7 +1068,7 @@ for (const surface of SURFACES) {
     engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1094,7 +1112,7 @@ for (const surface of SURFACES) {
     })
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1120,7 +1138,7 @@ for (const surface of SURFACES) {
     engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1159,7 +1177,7 @@ for (const surface of SURFACES) {
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     await $.command.run({ command: 'usage-pane', args: '' } as never)
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1189,7 +1207,7 @@ for (const surface of SURFACES) {
     reader.isOn = true
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1215,7 +1233,7 @@ for (const surface of SURFACES) {
     await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1239,14 +1257,14 @@ for (const surface of SURFACES) {
     expect((await ui.find({ key: 'display' }))?.text).toContain('Open the pane with /usage-pane')
 
     const line = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Placed',
-      props: { id: 'p-t1', plugin: 'usage-band' },
+      props: { id: 'p-t1', plugin: 'usage-pane' },
     } as never)
     expect(await line.find({ key: 'prompt-usage-p-t1' })).toBeUndefined()
     const chip = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'BesidePrompt',
       props: { maxColumns: 30, floatRows: 0, floatColumns: 0, isWorking: false, view: {} },
@@ -1278,7 +1296,7 @@ for (const surface of SURFACES) {
     await $.session.measure(measured(240_000, 60))
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1314,7 +1332,7 @@ for (const surface of SURFACES) {
     const { files, toasts } = engine(on, () => 88_223)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1336,7 +1354,7 @@ for (const surface of SURFACES) {
     const { agents } = engine(on, () => 88_223, () => cost)
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
     const mount = () =>
-      $.ui.mount({ plugin: 'usage-band', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+      $.ui.mount({ plugin: 'usage-pane', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
     const done = (turnId: string) =>
       $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId, reason: 'answer', usage: STEP_USAGE })
 
@@ -1381,7 +1399,7 @@ for (const surface of SURFACES) {
     await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
 
     const ui = await $.ui.mount({
-      plugin: 'usage-band',
+      plugin: 'usage-pane',
       surface,
       component: 'Pane',
       requestId: 'usage',
@@ -1398,7 +1416,7 @@ test('desktop: a task row in the agent list shows its tokens and cost', async ($
   engine(on, () => 88_223)
 
   const ui = await $.ui.mount({
-    plugin: 'usage-band',
+    plugin: 'usage-pane',
     surface: 'desktop',
     component: 'AgentRow',
     props: {
@@ -1427,7 +1445,7 @@ test('desktop: a finished subagent\'s notification shows what it used', async ($
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
 
   const ui = await $.ui.mount({
-    plugin: 'usage-band',
+    plugin: 'usage-pane',
     surface: 'desktop',
     component: 'UserMessage',
     props: {
@@ -1443,7 +1461,7 @@ test('desktop: a finished subagent\'s notification shows what it used', async ($
 
   // A prompt row with no task is left as it was.
   const plain = await $.ui.mount({
-    plugin: 'usage-band',
+    plugin: 'usage-pane',
     surface: 'desktop',
     component: 'UserMessage',
     props: { text: 'hi', origin: { kind: 'composer' }, isExpanded: false },
@@ -1469,7 +1487,7 @@ test('desktop: a finished shell\'s notification shows what it cost', async ($, o
   } as never)
 
   const ui = await $.ui.mount({
-    plugin: 'usage-band',
+    plugin: 'usage-pane',
     surface: 'desktop',
     component: 'UserMessage',
     props: {
@@ -1490,7 +1508,7 @@ test('desktop: the chip beside the message box toggles the pane', async ($, on) 
   const opensAtStart = panes.opens
 
   const ui = await $.ui.mount({
-    plugin: 'usage-band',
+    plugin: 'usage-pane',
     surface: 'desktop',
     component: 'BesidePrompt',
     props: { maxColumns: 30, floatRows: 0, floatColumns: 0, isWorking: false, view: {} },
@@ -1518,7 +1536,7 @@ test('desktop: the right-click menu has an Open Usage pane row', async ($, on) =
   const opensBefore = panes.opens
 
   const ui = await $.ui.mount({
-    plugin: 'usage-band',
+    plugin: 'usage-pane',
     surface: 'desktop',
     component: 'ContextMenu',
     props: {},
@@ -1710,4 +1728,78 @@ test('cost by model: splits, merges and what is left over', async () => {
   ledger = addPrompt(ledger, prompt, 0.1, 0.1)
   expect(cents(ledger.models['claude-opus-5-5']?.costUsd)).toBe(0.1)
   expect(ledger.models['claude-opus-5-5']?.requests).toBe(1)
+})
+
+test('the first start brings over what the mod saved as usage-band', async ($, on) => {
+  const { stored, toasts, disk } = engine(on, () => 88_223)
+  const folder = '/Users/me/.claude/plugins/store'
+  const history = {
+    days: {
+      [localDay(1)]: { '/Users/me/code/garden': { input: 50_000, cached: 900_000, output: 20_000, costUsd: 2.5, prompts: 4 } },
+    },
+  }
+  disk.set(
+    `${folder}/usage-band_inline-0123abcd.json`,
+    JSON.stringify({
+      history,
+      alerts: { context: 70, limit: 90, promptCost: 2, forecast: 60, sound: false, notify: false },
+      historyMetric: 'cost',
+      historySplit: 'project',
+    }),
+  )
+  // Another marketplace's copy, and this mod's own file, are not it.
+  disk.set(`${folder}/usage-band_elsewhere-0123abcd.json`, JSON.stringify({ historyMetric: 'tokens' }))
+  disk.set(`${folder}/usage-pane_inline-4567cdef.json`, '{}')
+  // What this mod saved already stays.
+  stored.set('historySplit', 'model')
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  expect(stored.get('history')).toEqual(history)
+  expect(stored.get('historyMetric')).toBe('cost')
+  expect(stored.get('historySplit')).toBe('model')
+  expect((stored.get('alerts') as { context: number }).context).toBe(70)
+  expect((stored.get('carriedOver') as { from: string }).from).toBe('usage-band_inline-0123abcd.json')
+  expect(toasts).toContain('Brought over your usage history and settings from usage-band')
+
+  // The pane reads what came over: the history chart in cost, and yesterday's figure.
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-history' })
+  expect((await ui.find({ key: 'history' }))?.text).toContain('~$2.50')
+  await ui.unmount()
+
+  // It looks once: a later start leaves the store alone.
+  toasts.length = 0
+  stored.delete('historyMetric')
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect(stored.get('historyMetric')).toBeUndefined()
+  expect(toasts).not.toContain('Brought over your usage history and settings from usage-band')
+})
+
+test('a first start with nothing to bring over', async ($, on) => {
+  const { stored, toasts } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect((stored.get('carriedOver') as { from: string | null }).from).toBeNull()
+  expect(stored.get('history')).toBeUndefined()
+  expect(toasts.some(t => t.includes('Brought over'))).toBe(false)
+})
+
+test('which store file is the old one', async () => {
+  expect(marketplaceOf('/Users/me/.claude/plugins/cache/local-mods/usage-pane/1.0.0')).toBe('local-mods')
+  expect(marketplaceOf('C:\\Users\\me\\.claude\\plugins\\cache\\local-mods\\usage-pane\\1.0.0')).toBe('local-mods')
+  expect(marketplaceOf('/Users/me/.claude/dev-mods/abc/usage-pane')).toBe('inline')
+  const entry = (name: string, mtimeMs = 0, kind = 'file') => ({ name, kind, mtimeMs })
+  expect(
+    storeFileOf(
+      [
+        entry('usage-band_local-mods-aaaa.json', 1),
+        entry('usage-band_local-mods-bbbb.json', 5),
+        entry('usage-band_local-mods-extra-cccc.json', 9),
+        entry('usage-band_local-mods-dddd.json', 9, 'dir'),
+        entry('usage-pane_local-mods-eeee.json', 9),
+      ],
+      'usage-band',
+      'local-mods',
+    ),
+  ).toBe('usage-band_local-mods-bbbb.json')
+  expect(storeFileOf([entry('usage-band_inline-aaaa.json')], 'usage-band', 'local-mods')).toBeNull()
 })

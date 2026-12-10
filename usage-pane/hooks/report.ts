@@ -97,14 +97,21 @@ export function reportFileName(now: number, project: string | null): string {
  * transcript (`~/.claude/usage-reports`), else `.claude/usage-reports` in the project.
  */
 export function reportsDir(transcriptPath: string | null, root: string | null): string {
-  const match = transcriptPath !== null ? [...transcriptPath.matchAll(/[\\/]projects[\\/]/g)].at(-1) : undefined
-  if (transcriptPath !== null && match?.index !== undefined && match.index > 0) {
-    const sep = match[0].charAt(0)
-
-    return `${transcriptPath.slice(0, match.index)}${sep}usage-reports`
-  }
+  const config = configDirOf(transcriptPath)
+  if (config !== null) return `${config.path}${config.sep}usage-reports`
 
   return root !== null && root !== '' ? `${root}/.claude/usage-reports` : '.claude/usage-reports'
+}
+
+/**
+ * Claude Code's configuration folder, the one above the transcript's `projects` folder, and the
+ * separator its path uses; null when the transcript path isn't in one.
+ */
+export function configDirOf(transcriptPath: string | null): { path: string; sep: string } | null {
+  const match = transcriptPath !== null ? [...transcriptPath.matchAll(/[\\/]projects[\\/]/g)].at(-1) : undefined
+  if (transcriptPath === null || match?.index === undefined || match.index === 0) return null
+
+  return { path: transcriptPath.slice(0, match.index), sep: match[0].charAt(0) }
 }
 
 /** A link that opens a saved file. */
@@ -378,7 +385,7 @@ export function reportText(r: ReportInput): string {
   out.push(
     '---',
     '',
-    "Saved by the usage-band mod. Token counts come from the model's replies. Costs are estimates at API prices, not a bill: on a subscription, use within your plan isn't charged per token.",
+    "Saved by the usage-pane mod. Token counts come from the model's replies. Costs are estimates at API prices, not a bill: on a subscription, use within your plan isn't charged per token.",
     '',
   )
 

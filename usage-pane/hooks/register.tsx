@@ -64,7 +64,8 @@ import {
 } from './format'
 import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
-import { clockTime, fileUrl, reportFileName, reportsDir, reportText } from './report'
+import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
+import { CARRIED_KEYS, CARRIED_MARK, marketplaceOf, OLD_NAME, storeFileOf } from './handover'
 import {
   addCounts,
   addPrompt,
@@ -90,32 +91,32 @@ const TICK_MS = 5_000
 /** Transcript rows kept for drawing; older ones scroll far out of view. */
 const MAX_ROWS = 300
 
-const fillAtom = atom({ plugin: 'usage-band', key: 'fill' } as const, null, { shape: 'fill-1' })
-const limitsAtom = atom({ plugin: 'usage-band', key: 'planLimits' } as const, [], { shape: 'limits-1' })
-const limitTracksAtom = atom({ plugin: 'usage-band', key: 'limitTracks' } as const, {}, { shape: 'limit-tracks-1' })
-const currentAtom = atom({ plugin: 'usage-band', key: 'current' } as const, null, { shape: 'prompt-2' })
-const lastAtom = atom({ plugin: 'usage-band', key: 'last' } as const, null, { shape: 'prompt-2' })
-const rowsAtom = atom({ plugin: 'usage-band', key: 'promptRows' } as const, [], { shape: 'rows-1' })
+const fillAtom = atom({ plugin: 'usage-pane', key: 'fill' } as const, null, { shape: 'fill-1' })
+const limitsAtom = atom({ plugin: 'usage-pane', key: 'planLimits' } as const, [], { shape: 'limits-1' })
+const limitTracksAtom = atom({ plugin: 'usage-pane', key: 'limitTracks' } as const, {}, { shape: 'limit-tracks-1' })
+const currentAtom = atom({ plugin: 'usage-pane', key: 'current' } as const, null, { shape: 'prompt-2' })
+const lastAtom = atom({ plugin: 'usage-pane', key: 'last' } as const, null, { shape: 'prompt-2' })
+const rowsAtom = atom({ plugin: 'usage-pane', key: 'promptRows' } as const, [], { shape: 'rows-1' })
 const totalsAtom = atom(
-  { plugin: 'usage-band', key: 'totals' } as const,
+  { plugin: 'usage-pane', key: 'totals' } as const,
   { prompts: 0, input: 0, cached: 0, output: 0 },
   { shape: 'totals-1' },
 )
-const costAtom = atom({ plugin: 'usage-band', key: 'costUsd' } as const, null)
+const costAtom = atom({ plugin: 'usage-pane', key: 'costUsd' } as const, null)
 /** The cost estimate includes a model with no known price. */
-const costGuessedAtom = atom({ plugin: 'usage-band', key: 'costGuessed' } as const, false)
-const mainModelsAtom = atom({ plugin: 'usage-band', key: 'mainModels' } as const, NO_MAIN_MODELS as MainModels, {
+const costGuessedAtom = atom({ plugin: 'usage-pane', key: 'costGuessed' } as const, false)
+const mainModelsAtom = atom({ plugin: 'usage-pane', key: 'mainModels' } as const, NO_MAIN_MODELS as MainModels, {
   shape: 'main-models-1',
 })
-const cacheAtom = atom({ plugin: 'usage-band', key: 'cache' } as const, null, { shape: 'cache-1' })
-const modelAtom = atom({ plugin: 'usage-band', key: 'model' } as const, null)
+const cacheAtom = atom({ plugin: 'usage-pane', key: 'cache' } as const, null, { shape: 'cache-1' })
+const modelAtom = atom({ plugin: 'usage-pane', key: 'model' } as const, null)
 const controlsAtom = atom(
-  { plugin: 'usage-band', key: 'controls' } as const,
+  { plugin: 'usage-pane', key: 'controls' } as const,
   { autoCompact: null, window: null, windowOptions: [], isWindowLocked: false },
   { shape: 'controls-1' },
 )
-const tickAtom = atom({ plugin: 'usage-band', key: 'tick' } as const, 0)
-const agentsAtom = atom({ plugin: 'usage-band', key: 'agents' } as const, [], { shape: 'agents-1' })
+const tickAtom = atom({ plugin: 'usage-pane', key: 'tick' } as const, 0)
+const agentsAtom = atom({ plugin: 'usage-pane', key: 'agents' } as const, [], { shape: 'agents-1' })
 const DEFAULT_ALERTS: AlertSettings = {
   context: 80,
   limit: 90,
@@ -124,15 +125,15 @@ const DEFAULT_ALERTS: AlertSettings = {
   sound: true,
   notify: false,
 }
-const alertSettingsAtom = atom({ plugin: 'usage-band', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
+const alertSettingsAtom = atom({ plugin: 'usage-pane', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
   shape: 'alert-settings-2',
 })
 const alertStateAtom = atom(
-  { plugin: 'usage-band', key: 'alertState' } as const,
+  { plugin: 'usage-pane', key: 'alertState' } as const,
   { contextFired: false, limitsFired: [], recent: [] },
   { shape: 'alert-state-1' },
 )
-const lastReportAtom = atom({ plugin: 'usage-band', key: 'lastReport' } as const, null as SavedReport | null, {
+const lastReportAtom = atom({ plugin: 'usage-pane', key: 'lastReport' } as const, null as SavedReport | null, {
   shape: 'last-report-1',
 })
 const DEFAULT_DISPLAY: DisplaySettings = {
@@ -141,7 +142,7 @@ const DEFAULT_DISPLAY: DisplaySettings = {
   contextWarn: null,
   limitWarn: { amber: 75, red: 90 },
 }
-const displayAtom = atom({ plugin: 'usage-band', key: 'display' } as const, DEFAULT_DISPLAY, {
+const displayAtom = atom({ plugin: 'usage-pane', key: 'display' } as const, DEFAULT_DISPLAY, {
   shape: 'display-1',
 })
 /** The levels you can pick for each bar: where it turns amber, then red. */
@@ -161,13 +162,13 @@ const LIMIT_WARNS: readonly WarnLevels[] = [
   { amber: 90, red: 98 },
 ]
 const backgroundAtom = atom(
-  { plugin: 'usage-band', key: 'background' } as const,
+  { plugin: 'usage-pane', key: 'background' } as const,
   { tasks: [], wakeups: [] },
   { shape: 'background-3' },
 )
-const paneOpenAtom = atom({ plugin: 'usage-band', key: 'paneOpen' } as const, false)
-const paneTabAtom = atom({ plugin: 'usage-band', key: 'paneTab' } as const, 'now')
-const contentsAtom = atom({ plugin: 'usage-band', key: 'contents' } as const, null as ContextContents | null, {
+const paneOpenAtom = atom({ plugin: 'usage-pane', key: 'paneOpen' } as const, false)
+const paneTabAtom = atom({ plugin: 'usage-pane', key: 'paneTab' } as const, 'now')
+const contentsAtom = atom({ plugin: 'usage-pane', key: 'contents' } as const, null as ContextContents | null, {
   shape: 'context-contents-1',
 })
 /** While the Context tab is on screen, what it shows is measured again once it's this old. */
@@ -181,19 +182,19 @@ const TABS: { id: PaneTab; label: string; hotkey: string }[] = [
   { id: 'settings', label: 'Settings', hotkey: '4' },
 ]
 const EMPTY_DAY: DayUsage = { input: 0, cached: 0, output: 0, costUsd: 0, prompts: 0 }
-const historyAtom = atom({ plugin: 'usage-band', key: 'history' } as const, {}, { shape: 'history-1' })
+const historyAtom = atom({ plugin: 'usage-pane', key: 'history' } as const, {}, { shape: 'history-1' })
 const historyPendingAtom = atom(
-  { plugin: 'usage-band', key: 'historyPending' } as const,
+  { plugin: 'usage-pane', key: 'historyPending' } as const,
   { ...EMPTY_DAY, costMark: null, syncedAt: 0 },
   { shape: 'history-pending-1' },
 )
-const historyMetricAtom = atom({ plugin: 'usage-band', key: 'historyMetric' } as const, 'tokens')
-const historySplitAtom = atom({ plugin: 'usage-band', key: 'historySplit' } as const, 'project')
-const modelHistoryAtom = atom({ plugin: 'usage-band', key: 'modelHistory' } as const, {} as ModelHistory, {
+const historyMetricAtom = atom({ plugin: 'usage-pane', key: 'historyMetric' } as const, 'tokens')
+const historySplitAtom = atom({ plugin: 'usage-pane', key: 'historySplit' } as const, 'project')
+const modelHistoryAtom = atom({ plugin: 'usage-pane', key: 'modelHistory' } as const, {} as ModelHistory, {
   shape: 'model-history-1',
 })
 const NO_MODELS_PENDING: ModelsPending = { models: {}, agentCosts: {} }
-const modelsPendingAtom = atom({ plugin: 'usage-band', key: 'modelsPending' } as const, NO_MODELS_PENDING, {
+const modelsPendingAtom = atom({ plugin: 'usage-pane', key: 'modelsPending' } as const, NO_MODELS_PENDING, {
   shape: 'models-pending-1',
 })
 /** The `$.store` key every session adds its usage to. */
@@ -316,6 +317,35 @@ async function modelsNow($: EngineInterface) {
     costUsd: await read($, costAtom),
     isPriceGuessed: await read($, costGuessedAtom),
   })
+}
+
+/**
+ * Brings over what the mod saved as usage-band, before v1.0.0: the history, the settings and
+ * the chart choices, each only where nothing is saved yet. Looks once; a failed look tries again
+ * at the next start.
+ */
+async function carryOver($: EngineInterface): Promise<void> {
+  if ((await $.store.get(CARRIED_MARK)) !== undefined) return
+  const info = await orNull(() => $.session.info())
+  const config = configDirOf(info?.transcriptPath || null)
+  if (config === null) return
+  const folder = `${config.path}${config.sep}plugins${config.sep}store`
+  const file = (await $.fs.exists(folder))
+    ? storeFileOf(await $.fs.list(folder), OLD_NAME, marketplaceOf($.plugin.root))
+    : null
+  const carried: string[] = []
+  if (file !== null) {
+    const old: unknown = JSON.parse(await $.fs.read(`${folder}${config.sep}${file}`))
+    const saved = typeof old === 'object' && old !== null ? (old as Record<string, unknown>) : {}
+    for (const key of CARRIED_KEYS) {
+      if (saved[key] === undefined) continue
+      // Only where nothing is saved yet, so a session that started first keeps what it wrote.
+      const { isSet } = await $.store.set(key, saved[key], { ifVersion: 0 })
+      if (isSet) carried.push(key)
+    }
+  }
+  await $.store.set(CARRIED_MARK, { from: file, at: await $.clock.now() })
+  if (carried.length > 0) $.ui.toast(`Brought over your usage history and settings from ${OLD_NAME}`)
 }
 
 /** Measures again when the Context tab is on screen and what it shows is `staleMs` old. */
@@ -1102,6 +1132,7 @@ export const register: Register = on => {
     )
     void openPane($).catch(() => undefined)
 
+    await quietly(() => carryOver($))
     await quietly(async () => {
       const saved = alertSettingsOf(await $.store.get('alerts'))
       await update($, alertSettingsAtom, () => saved)
@@ -1650,7 +1681,7 @@ export const register: Register = on => {
   // Each prompt's usage, as a line under its reply in the transcript.
 
   on('ui.render', { component: 'Placed' }, async ($, e, next) => {
-    if (e.props.plugin !== 'usage-band') return next(e)
+    if (e.props.plugin !== 'usage-pane') return next(e)
     if (!(await read($, displayAtom)).transcriptLines) return next(e)
     const rows: readonly PromptRow[] = await read($, rowsAtom)
     const row = rows.find(r => r.id === e.props.id)
