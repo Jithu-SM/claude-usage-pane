@@ -195,6 +195,11 @@ function engine(
   disk: Map<string, string>
   /** Where the mod's own store file is on disk, which always holds what it saved; null: not on disk. */
   own: { path: string | null }
+  /** The surfaces the session draws on: an app books notifications ahead, a terminal can't. */
+  surfaces: { list: string[] }
+  /** Notifications booked ahead (`at`), and the keys taken back. */
+  booked: { text: string; key?: string; at?: number; untilBack?: boolean }[]
+  cancelled: string[]
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -210,6 +215,9 @@ function engine(
   const files = new Map<string, string>()
   const disk = new Map<string, string>()
   const own: { path: string | null } = { path: null }
+  const surfaces = { list: ['desktop'] }
+  const booked: { text: string; key?: string; at?: number; untilBack?: boolean }[] = []
+  const cancelled: string[] = []
   const reader = { isOn: false }
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: start })
@@ -224,10 +232,17 @@ function engine(
     return { value: undefined }
   })
   on('ui.notify', (_, e) => {
-    notices.push(e.text)
+    if (e.at !== undefined) booked.push({ text: e.text, key: e.key, at: e.at, untilBack: e.untilBack })
+    else notices.push(e.text)
 
-    return { value: { isSent: true, channel: 'auto' } } as never
+    return { value: { isSent: true, channel: 'client' } } as never
   })
+  on('ui.cancelNotify', (_, e) => {
+    cancelled.push((e as { key: string }).key)
+
+    return { value: { isSent: true } } as never
+  })
+  on('session.surfaces', () => ({ value: [...surfaces.list] }) as never)
   // A value a test saved beforehand stands at version 1.
   const versionOf = (key: string) => versions.get(key) ?? (stored.has(key) ? 1 : 0)
   on('store.delete', (_, e) => {
@@ -353,7 +368,27 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk, files, disk, own }
+  return {
+    sets,
+    panes,
+    places,
+    agents,
+    toasts,
+    sounds,
+    notices,
+    stored,
+    interlopers,
+    where,
+    clock,
+    reader,
+    talk,
+    files,
+    disk,
+    own,
+    surfaces,
+    booked,
+    cancelled,
+  }
 }
 
 const MINUTE = 60_000
@@ -785,6 +820,9 @@ for (const surface of SURFACES) {
       forecast: 30,
       sound: false,
       notify: true,
+      limitReset: 90,
+      cacheReminder: 'away',
+      remindNotify: true,
     })
 
     await $.session.measure(measured(240_000))
@@ -2019,4 +2057,144 @@ test('budget weeks, days and settings', async () => {
   const one = withBudget(saved, '/x', 'weekly', 25e6)
   expect(one.projects['/x']?.tokens.weekly).toBe(25e6)
   expect(withBudget(one, '/x', 'weekly', null).projects).toEqual({})
+})
+
+/** The engine's measurement with a 5-hour reading and a prompt cache of its own. */
+function measuredWith(tokens: number, fiveHour: number, resetsAt: number, cache?: { ttl: string; expiresAt: number }) {
+  return {
+    ...usage(tokens),
+    rateLimits: [{ kind: 'five_hour', percentUsed: fiveHour, resetsAt: new Date(resetsAt).toISOString() }],
+    promptCache: cache !== undefined ? { isWarm: true, ...cache } : undefined,
+    changed: ['context'],
+  } as never
+}
+
+test('a limit that passed 90% books a notification for when it resets', async ($, on) => {
+  const { clock, booked, cancelled, toasts, notices } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 2 * 3_600_000
+  booked.length = 0
+
+  // At 85%: under the level, nothing booked.
+  await $.session.measure(measuredWith(88_223, 85, resetsAt))
+  expect(booked.filter(b => b.key === 'limit-reset-five_hour')).toEqual([])
+  // Past 90%: booked for the reset, keyed so a second booking replaces it.
+  await $.session.measure(measuredWith(88_223, 96, resetsAt))
+  expect(booked.filter(b => b.key === 'limit-reset-five_hour')).toEqual([
+    { text: 'Your 5-hour limit has reset. It had reached 96%.', key: 'limit-reset-five_hour', at: resetsAt, untilBack: undefined },
+  ])
+  // The same reading again books nothing new.
+  await $.session.measure(measuredWith(88_223, 96, resetsAt))
+  expect(booked.filter(b => b.key === 'limit-reset-five_hour')).toHaveLength(1)
+
+  // At the reset: a pop-up here, and no second notification, which the app raises itself.
+  await clock.advance(2 * 3_600_000 + 1_000)
+  expect(toasts).toContain('⏰ Your 5-hour limit has reset. It had reached 96%.')
+  expect(notices).toEqual([])
+  expect(cancelled).toEqual([])
+})
+
+test('in a terminal, the limit reset reminder comes from the session, once across sessions', async ($, on) => {
+  const { clock, booked, surfaces, toasts, notices, stored } = engine(on, () => 88_223)
+  surfaces.list = ['terminal']
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 3_600_000
+  await $.session.measure(measuredWith(88_223, 100, resetsAt))
+  expect(booked).toEqual([])
+  // Another session already said it: this one stays quiet.
+  stored.set('resetsReminded', [`five_hour|${resetsAt}`])
+  await clock.advance(3_600_000 + 1_000)
+  expect(toasts.some(t => t.startsWith('⏰'))).toBe(false)
+  expect(notices).toEqual([])
+})
+
+test('the limit reset reminder fires once per reset in a terminal', async ($, on) => {
+  const { clock, surfaces, toasts, notices, stored } = engine(on, () => 88_223)
+  surfaces.list = ['terminal']
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 3_600_000
+  await $.session.measure(measuredWith(88_223, 100, resetsAt))
+  await clock.advance(3_600_000 + 1_000)
+  expect(toasts).toContain('⏰ Your 5-hour limit has reset. It had reached 100%.')
+  expect(notices).toEqual(['Your 5-hour limit has reset. It had reached 100%.'])
+  expect(stored.get('resetsReminded')).toEqual([`five_hour|${resetsAt}`])
+})
+
+test('the cache reminder is booked before it expires, only while idle, and moves with each reply', async ($, on) => {
+  const { clock, booked, cancelled, toasts } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const later = clock.now() + 5 * 3_600_000
+  booked.length = 0
+  const cacheBooked = () => booked.filter(b => b.key === 'cache-expiry')
+
+  // A 5-minute cache: due a minute before it expires, dropped if you're back first.
+  let expiresAt = clock.now() + 5 * 60_000
+  await $.session.measure(measuredWith(88_223, 10, later, { ttl: '5m', expiresAt }))
+  expect(cacheBooked()).toEqual([
+    {
+      text: 'The prompt cache expires in 1 minute. Reply before then to keep 88.2k tokens cached.',
+      key: 'cache-expiry',
+      at: expiresAt - 60_000,
+      untilBack: true,
+    },
+  ])
+
+  // A prompt starts: taken back.
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  expect(cancelled).toContain('cache-expiry')
+  // Readings while it runs book nothing.
+  expiresAt = clock.now() + 60 * 60_000
+  await $.session.measure(measuredWith(88_223, 10, later, { ttl: '1h', expiresAt }))
+  expect(cacheBooked()).toHaveLength(1)
+  // After the reply, its expiry: a 1-hour cache is due five minutes ahead.
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  await $.session.measure(measuredWith(88_223, 10, later, { ttl: '1h', expiresAt }))
+  expect(cacheBooked().at(-1)?.at).toBe(expiresAt - 5 * 60_000)
+
+  // Set to "When I've left", nothing pops up here when it's due.
+  await clock.advance(56 * 60_000)
+  expect(toasts.some(t => t.includes('prompt cache'))).toBe(false)
+})
+
+test('the cache reminder set to Always pops up in the session; a small context gets none', async ($, on) => {
+  let tokens = 12_000
+  const { clock, booked, stored, toasts } = engine(on, () => tokens)
+  stored.set('alerts', { cacheReminder: 'always' })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const later = clock.now() + 5 * 3_600_000
+  booked.length = 0
+
+  await $.session.measure(measuredWith(12_000, 10, later, { ttl: '5m', expiresAt: clock.now() + 5 * 60_000 }))
+  expect(booked.filter(b => b.key === 'cache-expiry')).toEqual([])
+
+  tokens = 88_223
+  const expiresAt = clock.now() + 5 * 60_000
+  await $.session.measure(measuredWith(88_223, 10, later, { ttl: '5m', expiresAt }))
+  expect(booked.filter(b => b.key === 'cache-expiry').at(-1)?.untilBack).toBe(false)
+  await clock.advance(4 * 60_000 + 1_000)
+  expect(toasts).toContain('⏰ The prompt cache expires in 1 minute. Reply before then to keep 88.2k tokens cached.')
+})
+
+test('reminder settings are saved, and the test button sends a notification', async ($, on) => {
+  const { stored, notices, toasts, booked, cancelled, clock } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 3_600_000
+  await $.session.measure(measuredWith(88_223, 95, resetsAt))
+  expect(booked.some(b => b.key === 'limit-reset-five_hour')).toBe(true)
+
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-settings' })
+  expect((await ui.find({ key: 'reminders' }))?.text).toContain('REMINDERS')
+  // Turned off: the booked reminder is taken back.
+  await ui.select({ key: 'remind-limit', value: 'off' } as never)
+  expect(cancelled).toContain('limit-reset-five_hour')
+  await ui.select({ key: 'remind-cache', value: 'always' } as never)
+  await ui.select({ key: 'remind-notify', value: 'off' } as never)
+  const saved = stored.get('alerts') as { limitReset: number | null; cacheReminder: string; remindNotify: boolean }
+  expect([saved.limitReset, saved.cacheReminder, saved.remindNotify]).toEqual([null, 'always', false])
+
+  await ui.press({ key: 'remind-test' })
+  expect(notices).toContain('Test notification: usage reminders reach you like this')
+  expect(toasts).toContain('Sent a test notification')
+  await ui.unmount()
 })

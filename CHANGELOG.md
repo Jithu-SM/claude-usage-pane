@@ -2,6 +2,16 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.2.0] - 2026-12-11
+
+### Added
+
+- **Reminders**, sent as system notifications, in a new Reminders section on the Settings tab:
+  - **Plan limit resets:** a notification when a 5-hour or weekly limit that passed 75%, 90% (the default) or 100% resets. In the desktop app it's booked for the reset time, so it arrives on time even if the session has closed, while the app is open. One per reset, however many sessions are open.
+  - **Cache about to expire:** a notification 1 minute before a 5-minute prompt cache expires, or 5 minutes before a 1-hour one, while nothing is running and the context holds at least 20k tokens. **When I've left** (the default) is dropped if you're back in the session first; **Always** also pops up in the session.
+  - **As notifications** (on by default) and a **Test notification** button.
+- Reminders use the alert sound and show in the recent alerts list, and in the usage report, with a ⏰ mark.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added
@@ -209,6 +219,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.2.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.16.0...v1.0.0

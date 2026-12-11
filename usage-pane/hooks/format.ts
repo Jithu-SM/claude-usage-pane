@@ -170,6 +170,11 @@ export function stackCells(values: readonly number[], max: number, width: number
   return cells
 }
 
+/** The mark an alert is shown with: ⛔ over a level, ⏰ a reminder, ⚠ a warning. */
+export function alertMark(tone: 'warning' | 'error' | 'reminder'): string {
+  return tone === 'error' ? '⛔' : tone === 'reminder' ? '⏰' : '⚠'
+}
+
 /** "claude-opus-5-5" -> "Opus 5.5"; a name in any other form as it is. */
 export function modelLabel(model: string): string {
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[[^\]]+\])?$/.exec(model)

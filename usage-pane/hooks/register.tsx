@@ -41,6 +41,7 @@ import type {
   Wakeup,
 } from '../types'
 import {
+  alertMark,
   barParts,
   compact,
   contextToneOf,
@@ -154,9 +155,12 @@ const DEFAULT_ALERTS: AlertSettings = {
   forecast: 60,
   sound: true,
   notify: false,
+  limitReset: 90,
+  cacheReminder: 'away',
+  remindNotify: true,
 }
 const alertSettingsAtom = atom({ plugin: 'usage-pane', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
-  shape: 'alert-settings-2',
+  shape: 'alert-settings-3',
 })
 const alertStateAtom = atom(
   { plugin: 'usage-pane', key: 'alertState' } as const,
@@ -820,6 +824,12 @@ function alertSettingsOf(value: unknown): AlertSettings {
     forecast: level(v.forecast, DEFAULT_ALERTS.forecast),
     sound: typeof v.sound === 'boolean' ? v.sound : DEFAULT_ALERTS.sound,
     notify: typeof v.notify === 'boolean' ? v.notify : DEFAULT_ALERTS.notify,
+    limitReset: level(v.limitReset, DEFAULT_ALERTS.limitReset),
+    cacheReminder:
+      v.cacheReminder === 'off' || v.cacheReminder === 'away' || v.cacheReminder === 'always'
+        ? v.cacheReminder
+        : DEFAULT_ALERTS.cacheReminder,
+    remindNotify: typeof v.remindNotify === 'boolean' ? v.remindNotify : DEFAULT_ALERTS.remindNotify,
   }
 }
 
@@ -892,6 +902,7 @@ async function setLimits($: EngineInterface, limits: readonly Limit[]): Promise<
 
     return next
   })
+  await quietly(() => armLimitReminders($))
 }
 
 /** Minutes out a forecast must come within before the alert re-arms: twice the setting. */
@@ -949,6 +960,8 @@ async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): P
     )
   }
   await quietly(() => $.store.set('alerts', settings))
+  await quietly(() => armLimitReminders($))
+  await quietly(() => armCacheReminder($))
 }
 
 function warnLevelsOf(value: unknown): WarnLevels | null {
@@ -1247,6 +1260,196 @@ async function checkBudgets($: EngineInterface): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Reminders: when a plan limit you pushed hard resets, and before the prompt cache expires.
+// In the app they're booked as notifications ahead of time, which the app raises on time; a
+// timer in the session shows them here too, and stands in where they can't be booked.
+
+const NOTIFY_TITLE = 'Claude usage'
+const MINUTE_MS = 60_000
+/** Below this many tokens in the context, the cache isn't worth a reminder. */
+const CACHE_REMIND_MIN_TOKENS = 20_000
+const CACHE_NOTICE_KEY = 'cache-expiry'
+/** The furthest ahead an app takes a booked notification: 7 days, less a margin. */
+const BOOK_AHEAD_MS = 7 * 24 * 60 * MINUTE_MS - MINUTE_MS
+/** The `$.store` key of the limit resets already reminded about, by any session. */
+const RESETS_REMINDED_KEY = 'resetsReminded'
+
+type ClockTimer = ReturnType<EngineInterface['clock']['after']>
+/** Each limit's reminder as booked: what for, whether the app holds a notification, and the timer. */
+const limitReminders = new Map<string, { booked: string; isBooked: boolean; timer: ClockTimer }>()
+/** The cache reminder as booked, for which expiry and how. */
+let cacheReminder: { booked: string; isBooked: boolean; timer: ClockTimer } | null = null
+
+/**
+ * Whether notifications can be booked ahead: an app draws the session. A terminal raises a
+ * booked notification at once, so there the session's timer sends it when it's due.
+ */
+async function canBook($: EngineInterface): Promise<boolean> {
+  const surfaces = await $.session.surfaces()
+
+  return surfaces.length > 0 && !surfaces.includes('terminal')
+}
+
+/** A reminder in the session: a pop-up, the alert sound, a line in the recent alerts, and a notification when asked. */
+async function remind($: EngineInterface, text: string, notify: boolean): Promise<void> {
+  const settings = await read($, alertSettingsAtom)
+  const at = await $.clock.now()
+  $.ui.toast(`${alertMark('reminder')} ${text}`, { timeoutMs: 10_000 })
+  if (settings.sound) void $.audio.play({ asset: ALERT_SOUND }).catch(() => undefined)
+  if (notify) void $.ui.notify(text, { title: NOTIFY_TITLE }).catch(() => undefined)
+  await update($, alertStateAtom, s => ({
+    ...s,
+    recent: [{ text, tone: 'reminder' as const, at }, ...s.recent].slice(0, ALERTS_KEPT),
+  }))
+}
+
+/** The highest share a limit reached in the window that ends at `resetsAt`. */
+function peakOf(limit: Limit, track: LimitTrack | undefined, resetsAt: number): number {
+  const samples = track !== undefined && track.resetsAt === resetsAt ? track.samples.map(s => s.percent) : []
+
+  return Math.max(limit.percentUsed, ...samples)
+}
+
+/**
+ * Books a reminder for each plan limit that passed the set level, at the time it resets:
+ * a notification the app holds, and a timer here. A later reading moves or drops it.
+ */
+async function armLimitReminders($: EngineInterface): Promise<void> {
+  const settings = await read($, alertSettingsAtom)
+  const limits = await read($, limitsAtom)
+  const tracks = await read($, limitTracksAtom)
+  const now = await $.clock.now()
+  const canNotify = settings.remindNotify && (await canBook($))
+  const kinds = new Set(limits.map(l => l.kind))
+
+  for (const [kind, was] of limitReminders) {
+    if (kinds.has(kind)) continue
+    was.timer.cancel()
+    if (was.isBooked) await $.ui.cancelNotify(`limit-reset-${kind}`).catch(() => undefined)
+    limitReminders.delete(kind)
+  }
+
+  for (const l of limits) {
+    const key = `limit-reset-${l.kind}`
+    const resetsAt = l.resetsAt !== null ? Date.parse(l.resetsAt) : Number.NaN
+    const peak = Number.isFinite(resetsAt) ? peakOf(l, tracks[l.kind], resetsAt) : 0
+    const isWanted =
+      settings.limitReset !== null && Number.isFinite(resetsAt) && resetsAt > now && peak >= settings.limitReset
+    const isBooked = isWanted && canNotify && resetsAt - now <= BOOK_AHEAD_MS
+    const booked = `${resetsAt}|${peak}|${isBooked}`
+    const was = limitReminders.get(l.kind)
+    if (isWanted && was?.booked === booked) continue
+    was?.timer.cancel()
+    if (was?.isBooked && !isBooked) await $.ui.cancelNotify(key).catch(() => undefined)
+    limitReminders.delete(l.kind)
+    if (!isWanted) continue
+
+    const text = `Your ${limitLabel(l.kind).toLowerCase()} limit has reset. It had reached ${peak}%.`
+    // Sent again under its key, a booked notification replaces the one before: one per reset, however many sessions book it.
+    if (isBooked) await $.ui.notify(text, { title: NOTIFY_TITLE, key, at: resetsAt }).catch(() => undefined)
+    const timer = $.clock.after(resetsAt - now, () => {
+      void quietly(() => limitHasReset($, l.kind, resetsAt, text, !isBooked && settings.remindNotify))
+    })
+    limitReminders.set(l.kind, { booked, isBooked, timer })
+  }
+}
+
+/** A limit's reset is due: the first session to claim it says so, once. */
+async function limitHasReset(
+  $: EngineInterface,
+  kind: string,
+  resetsAt: number,
+  text: string,
+  notify: boolean,
+): Promise<void> {
+  limitReminders.delete(kind)
+  const claim = `${kind}|${resetsAt}`
+  const now = await $.clock.now()
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(RESETS_REMINDED_KEY, { isVersioned: true })
+    const list = Array.isArray(held.value) ? held.value.filter((k): k is string => typeof k === 'string') : []
+    if (list.includes(claim)) return
+    // Resets more than 8 days old can't come round again.
+    const kept = list.filter(k => Number(k.split('|')[1]) > now - 8 * 24 * 60 * MINUTE_MS)
+    const { isSet } = await $.store.set(RESETS_REMINDED_KEY, [...kept, claim], { ifVersion: held.version })
+    if (isSet) {
+      await remind($, text, notify)
+
+      return
+    }
+  }
+}
+
+/** Takes back the cache reminder, booked notification and timer. */
+async function cancelCacheReminder($: EngineInterface): Promise<void> {
+  const was = cacheReminder
+  cacheReminder = null
+  if (was === null) return
+  was.timer.cancel()
+  if (was.isBooked) await $.ui.cancelNotify(CACHE_NOTICE_KEY).catch(() => undefined)
+}
+
+/**
+ * Books the reminder before the prompt cache expires: a minute ahead of a 5-minute cache, five
+ * ahead of a 1-hour one. Only while nothing runs and the context is big enough to matter; each
+ * request moves the expiry, so each moves the reminder.
+ */
+async function armCacheReminder($: EngineInterface): Promise<void> {
+  const settings = await read($, alertSettingsAtom)
+  const cache = await read($, cacheAtom)
+  const tokens = (await read($, fillAtom))?.tokens ?? 0
+  const isRunning = (await read($, currentAtom)) !== null
+  const now = await $.clock.now()
+  const expiresAt = cache?.isWarm ? (cache.expiresAt ?? null) : null
+  const lead = cache?.ttl === '1h' ? 5 * MINUTE_MS : MINUTE_MS
+  const dueAt = expiresAt !== null ? expiresAt - lead : Number.NaN
+  const mode = settings.cacheReminder
+  const isWanted = mode !== 'off' && !isRunning && tokens >= CACHE_REMIND_MIN_TOKENS && dueAt > now
+  if (!isWanted) {
+    await cancelCacheReminder($)
+
+    return
+  }
+  const isBooked = settings.remindNotify && (await canBook($))
+  const booked = `${expiresAt}|${mode}|${isBooked}|${compact(tokens)}`
+  if (cacheReminder?.booked === booked) return
+  await cancelCacheReminder($)
+
+  const text = `The prompt cache expires in ${lead === MINUTE_MS ? '1 minute' : '5 minutes'}. Reply before then to keep ${compact(tokens)} tokens cached.`
+  // "When I've left": the app drops it if you're back in the session before it's due.
+  if (isBooked) {
+    await $.ui
+      .notify(text, { title: NOTIFY_TITLE, key: CACHE_NOTICE_KEY, at: dueAt, untilBack: mode === 'away' })
+      .catch(() => undefined)
+  }
+  const timer = $.clock.after(dueAt - now, () => {
+    void quietly(() => cacheIsDue($, booked, text))
+  })
+  cacheReminder = { booked, isBooked, timer }
+}
+
+/** The cache reminder is due: said here when it's set to Always, sent where no notification was booked. */
+async function cacheIsDue($: EngineInterface, booked: string, text: string): Promise<void> {
+  if (cacheReminder?.booked !== booked) return
+  const { isBooked } = cacheReminder
+  cacheReminder = null
+  const settings = await read($, alertSettingsAtom)
+  const notify = !isBooked && settings.remindNotify
+  if (settings.cacheReminder === 'always') await remind($, text, notify)
+  else if (notify) void $.ui.notify(text, { title: NOTIFY_TITLE }).catch(() => undefined)
+}
+
+/** Sends a notification now, to check this computer shows them. */
+async function testNotification($: EngineInterface): Promise<void> {
+  const sent = await $.ui.notify('Test notification: usage reminders reach you like this', { title: NOTIFY_TITLE })
+  $.ui.toast(
+    sent.isSent
+      ? 'Sent a test notification'
+      : `No notification was sent (${sent.reason === 'disabled' ? "notifications are off in Claude Code's settings" : sent.reason})`,
+  )
+}
+
 /** Saves a change to the budgets, for this and every later session, and checks them at once. */
 async function saveBudgets($: EngineInterface, change: (b: BudgetSettings) => BudgetSettings): Promise<void> {
   const settings = change(await read($, budgetsAtom))
@@ -1289,6 +1492,8 @@ export const register: Register = on => {
       await update($, budgetsAtom, () => saved)
     })
     await quietly(() => refreshAll($))
+    // A reload starts its timers over: book again what the module held.
+    await quietly(() => armCacheReminder($))
     await quietly(async () => {
       // Count cost from here: a resumed session's earlier cost is already in the history.
       const cost = await read($, costAtom)
@@ -1437,6 +1642,7 @@ export const register: Register = on => {
       await update($, costGuessedAtom, () => e.cost?.hasUnknownPrice === true)
     }
     await update($, cacheAtom, () => cacheOf(e))
+    await quietly(() => armCacheReminder($))
 
     const fill = await read($, fillAtom)
     if (fill !== null) await quietly(() => checkContext($, fill))
@@ -1472,6 +1678,8 @@ export const register: Register = on => {
       agentCostStart,
     }
     await update($, currentAtom, () => prompt)
+    // A prompt reads the cache: no reminder while it runs.
+    await quietly(() => cancelCacheReminder($))
 
     handling = notices.length > 0 ? { turnId: e.turnId, ids: [...new Set(notices.map(n => n.id))] } : null
     for (const notice of notices) {
@@ -1598,6 +1806,7 @@ export const register: Register = on => {
       }
     }
     await update($, currentAtom, () => null)
+    await quietly(() => armCacheReminder($))
     await syncHistory($)
     await quietly(() => checkBudgets($))
 
@@ -2578,7 +2787,7 @@ export const register: Register = on => {
           <Box key="recent-alerts" flexDirection="column">
             {alertState.recent.slice(0, 3).map(a => (
               <Text key={`alert-${a.at}`} size="footnote" wrap="truncate-end">
-                <Text color={a.tone}>{a.tone === 'error' ? '⛔ ' : '⚠ '}</Text>
+                <Text color={a.tone === 'reminder' ? 'suggestion' : a.tone}>{`${alertMark(a.tone)} `}</Text>
                 <Text dimColor>{`${a.text} · ${duration(now - a.at)} ago`}</Text>
               </Text>
             ))}
@@ -2590,6 +2799,46 @@ export const register: Register = on => {
           variant="secondary"
           onPress={() => raiseAlert($, 'Test alert: this is how usage alerts look and sound', 'warning')}
         />
+      </Box>
+    )
+
+    // Reminders when a plan limit resets and before the prompt cache expires.
+    const remindersSection = () => (
+      <Box key="reminders" flexDirection="column" gap={1}>
+        {heading('REMINDERS')}
+        <Select
+          key="remind-limit"
+          label="Plan limit resets"
+          value={alertSettings.limitReset === null ? 'off' : String(alertSettings.limitReset)}
+          options={levelOptions([75, 90, 100], n => (n === 100 ? 'After hitting 100%' : `After passing ${n}%`))}
+          onSelect={value => saveAlerts($, { limitReset: levelOf(value) })}
+        />
+        <Select
+          key="remind-cache"
+          label="Cache about to expire"
+          value={alertSettings.cacheReminder}
+          options={[
+            { value: 'off', label: 'Off' },
+            { value: 'away', label: "When I've left" },
+            { value: 'always', label: 'Always' },
+          ]}
+          onSelect={value =>
+            saveAlerts($, { cacheReminder: value === 'off' || value === 'always' ? value : 'away' })
+          }
+        />
+        <Select
+          key="remind-notify"
+          label="As notifications"
+          value={alertSettings.remindNotify ? 'on' : 'off'}
+          options={onOff}
+          onSelect={value => saveAlerts($, { remindNotify: value === 'on' })}
+        />
+        <Text size="footnote" dimColor wrap="wrap">
+          In the app, notifications are booked ahead, so a limit reset reaches you on time even if this session has closed, as long as the Claude app is open. "When I've left" is dropped if you're back in the session first. In a terminal they come while the session is open.
+        </Text>
+        <Box>
+          <Button key="remind-test" label="Test notification" variant="secondary" onPress={() => testNotification($)} />
+        </Box>
       </Box>
     )
 
@@ -3148,6 +3397,7 @@ export const register: Register = on => {
             />
           </Box>
             {alertsSection()}
+            {remindersSection()}
             {budgetSection()}
             {displaySection()}
           </Box>

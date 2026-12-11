@@ -12,7 +12,7 @@ import type {
   Totals,
 } from '../types'
 import { shortPath, toolName } from './contents'
-import { compact, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
+import { alertMark, compact, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
 import { aboutDuration, forecastOf } from './forecast'
 import { agentModelName, sumTokens, usedBy } from './models'
 import { amountText, type BudgetStatus } from './budget'
@@ -389,7 +389,7 @@ export function reportText(r: ReportInput): string {
 
   if (r.alerts.length > 0) {
     out.push('## Recent alerts', '')
-    for (const a of r.alerts) out.push(`- ${whenAt(a.at, now)} · ${a.tone === 'error' ? '⛔' : '⚠'} ${a.text}`)
+    for (const a of r.alerts) out.push(`- ${whenAt(a.at, now)} · ${alertMark(a.tone)} ${a.text}`)
     out.push('')
   }
 

@@ -164,9 +164,17 @@ export type AlertSettings = {
   sound: boolean
   /** Also raise a system notification. */
   notify: boolean
+  /** Remind when a plan limit resets, if it passed this share (in percent); null: never. */
+  limitReset: number | null
+  /** Remind before the prompt cache expires: never, only once you've left the session, or always. */
+  cacheReminder: CacheReminder
+  /** Send reminders as system notifications, not only in the session. */
+  remindNotify: boolean
 }
 
-export type RaisedAlert = { text: string; tone: 'warning' | 'error'; at: number }
+export type CacheReminder = 'off' | 'away' | 'always'
+
+export type RaisedAlert = { text: string; tone: 'warning' | 'error' | 'reminder'; at: number }
 
 /** The last usage report saved this session. */
 export type SavedReport = { path: string; at: number }
