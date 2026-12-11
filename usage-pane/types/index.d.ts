@@ -211,6 +211,24 @@ export type HistoryPending = DayUsage & {
 /** What the history chart's bars measure. */
 export type HistoryMetric = 'tokens' | 'cost'
 
+/** What budgets are counted in: the cost estimate, or tokens (input, cached and output). */
+export type BudgetMeasure = 'cost' | 'tokens'
+
+/** A day's and a week's budget, in USD or tokens; null: none. */
+export type BudgetPair = { daily: number | null; weekly: number | null }
+
+/** One scope's budgets, kept for each measure so switching back restores them. */
+export type BudgetAmounts = { cost: BudgetPair; tokens: BudgetPair }
+
+/** Daily and weekly budgets, saved for every session. */
+export type BudgetSettings = {
+  measure: BudgetMeasure
+  /** Across every project. */
+  all: BudgetAmounts
+  /** Each project's own, by project folder. */
+  projects: Record<string, BudgetAmounts>
+}
+
 /** What the history chart's bars are split by: each project, or each model. */
 export type HistorySplit = 'project' | 'model'
 
@@ -313,6 +331,7 @@ declare module 'claude-code' {
       historyPending: Shaped<HistoryPending>
       historyMetric: HistoryMetric
       historySplit: HistorySplit
+      budgets: Shaped<BudgetSettings>
       modelHistory: Shaped<ModelHistory>
       modelsPending: Shaped<ModelsPending>
       paneTab: PaneTab

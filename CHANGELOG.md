@@ -2,6 +2,18 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.1.0] - 2026-12-11
+
+### Added
+
+- **Daily and weekly budgets**, in cost or in tokens, set on the Settings tab:
+  - one budget across all projects, one for the project the session is in, or both
+  - amounts from $1 to $50 a day and $5 to $250 a week, or 1M to 100M tokens a day and 5M to 500M a week
+  - switching between cost and tokens keeps each measure's amounts
+- A **Budget** block on the Now tab: a bar for each budget, with how much is used and left. Bars turn amber at 80% and red at 100%. The figures count every session and project, from the usage history.
+- Budget alerts at 80% and 100%, once per budget each day or week, even with several sessions open. They use your alert sound and notification settings.
+- The usage report's Summary lists each budget and how much of it is used.
+
 ## [1.0.1] - 2026-12-11
 
 ### Fixed
@@ -197,6 +209,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.1.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.16.0...v1.0.0
 [0.16.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.15.0...v0.16.0

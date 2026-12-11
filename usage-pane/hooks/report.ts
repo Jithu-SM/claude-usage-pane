@@ -12,9 +12,10 @@ import type {
   Totals,
 } from '../types'
 import { shortPath, toolName } from './contents'
-import { compact, duration, limitLabel, modelLabel, promptCost, TASK_LABELS, taskUsage, usd } from './format'
+import { compact, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
 import { aboutDuration, forecastOf } from './forecast'
 import { agentModelName, sumTokens, usedBy } from './models'
+import { amountText, type BudgetStatus } from './budget'
 
 /** Everything a report is written from: the pane's own figures at the moment it's saved. */
 export type ReportInput = {
@@ -27,6 +28,8 @@ export type ReportInput = {
   costUsd: number | null
   /** The cost split by the model that answered. */
   byModel: ModelBreakdown
+  /** Each budget set, as it stands. */
+  budgets: readonly BudgetStatus[]
   totals: Totals
   /** The finished prompts the mod kept, oldest first, and how many it keeps at most. */
   rows: readonly PromptRow[]
@@ -220,6 +223,14 @@ export function reportText(r: ReportInput): string {
   const totalIn = r.totals.input + r.totals.cached
   const summary: string[][] = []
   if (r.costUsd !== null) summary.push(['Cost estimate', `~${usd(r.costUsd)} at API prices, not a bill`])
+  for (const b of r.budgets) {
+    const when = b.period === 'daily' ? 'today' : 'this week'
+    const whose = b.scope === 'all' ? 'all projects' : projectName(b.scope)
+    summary.push([
+      `Budget, ${when} (${whose})`,
+      `${amountText(b.used, b.measure)} of ${amountText(b.limit, b.measure)}${b.measure === 'tokens' ? ' tokens' : ''} (${b.percent}%)`,
+    ])
+  }
   summary.push(['Prompts', String(r.totals.prompts)])
   summary.push([
     'Input',

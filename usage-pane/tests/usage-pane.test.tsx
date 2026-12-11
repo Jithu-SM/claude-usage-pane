@@ -3,7 +3,8 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
-import { snippet } from '../hooks/format'
+import { dayKey, snippet } from '../hooks/format'
+import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -170,6 +171,7 @@ function engine(
   on: On,
   tokens: () => number,
   cost: () => number = () => 3.2,
+  start: number = Date.now(),
 ): {
   sets: [string, unknown][]
   panes: { opens: number; closes: number; isOpen: boolean }
@@ -210,7 +212,7 @@ function engine(
   const own: { path: string | null } = { path: null }
   const reader = { isOn: false }
   const talk = { messages: conversation() }
-  const clock = mock.clock(on, { now: Date.now() })
+  const clock = mock.clock(on, { now: start })
   on('ui.toast', (_, e) => {
     toasts.push(e.text)
 
@@ -1880,4 +1882,141 @@ test('store files, marks and merging', async () => {
   expect(mergeSum({ days: { a: { x: { n: 1, s: 'kept' } } } }, { days: { a: { x: { n: 2, s: 'old' } }, b: { y: { n: 3 } } } })).toEqual({
     days: { a: { x: { n: 3, s: 'kept' } }, b: { y: { n: 3 } } },
   })
+})
+
+/** Wednesday 9 December 2026, noon: its week began on Monday the 7th. */
+const WEDNESDAY = new Date(2026, 11, 9, 12).getTime()
+const daysBefore = (n: number) => dayKey(new Date(2026, 11, 9 - n, 12).getTime())
+const spent = (costUsd: number) => ({ input: 1_000, cached: 9_000, output: 0, costUsd, prompts: 1 })
+
+test('budgets count every session and project, and alert at 80% and 100%', async ($, on) => {
+  let cost = 3.2
+  const { stored, toasts, where, files, reader } = engine(on, () => 88_223, () => cost, WEDNESDAY)
+  where.root = '/Users/me/code/shop'
+  stored.set('history', {
+    days: {
+      // Today, written by other sessions; Monday; and last Sunday, a week before this one.
+      [daysBefore(0)]: { '/Users/me/code/garden': spent(2), '/Users/me/code/shop': spent(0.5) },
+      [daysBefore(2)]: { '/Users/me/code/shop': spent(10) },
+      [daysBefore(3)]: { '/Users/me/code/shop': spent(100) },
+    },
+  })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const mount = () =>
+    $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  const prompt = async (turnId: string, costAfter: number) => {
+    await $.turn.start({ text: 'work', turnId })
+    await step($, turnId, 0)
+    cost = costAfter
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId, reason: 'answer', usage: STEP_USAGE })
+  }
+
+  let ui = await mount()
+  await ui.press({ key: 'tab-settings' })
+  await ui.select({ key: 'budget-all-daily', value: '5' } as never)
+  await ui.select({ key: 'budget-project-weekly', value: '25' } as never)
+  const none = { daily: null, weekly: null }
+  expect(stored.get('budgets')).toEqual({
+    measure: 'cost',
+    all: { cost: { daily: 5, weekly: null }, tokens: none },
+    projects: { '/Users/me/code/shop': { cost: { daily: null, weekly: 25 }, tokens: none } },
+  })
+  // Each measure keeps its own amounts.
+  await ui.select({ key: 'budget-measure', value: 'tokens' } as never)
+  expect(propsOf(await ui.drawn(), 'budget-all-daily')?.value).toBe('off')
+  await ui.select({ key: 'budget-measure', value: 'cost' } as never)
+  expect(propsOf(await ui.drawn(), 'budget-all-daily')?.value).toBe('5')
+  // Under 80%, no alert yet.
+  expect(toasts.some(t => t.includes('budget'))).toBe(false)
+  await ui.unmount()
+
+  // $1.50 here: all projects today come to $4, 80% of $5.
+  await prompt('t1', 4.7)
+  expect(toasts).toContain("⚠ You've used 80% of today's $5 budget ($4)")
+
+  ui = await mount()
+  await ui.press({ key: 'tab-now' })
+  const budget = (await ui.find({ key: 'budget' }))?.text ?? ''
+  for (const part of [
+    'BUDGET',
+    'All projects',
+    'Today',
+    '80%',
+    '$4 of $5 · $1 left',
+    'shop (this project)',
+    'This week',
+    // Monday's $10, today's $0.50 from another session and $1.50 here; last week's $100 isn't in it.
+    '48%',
+    '$12 of $25 · $13 left · resets Mon',
+  ]) {
+    expect(budget).toContain(part)
+  }
+  await ui.unmount()
+
+  // Past the budget: the 100% alert, once.
+  await prompt('t2', 5.9)
+  expect(toasts).toContain("⛔ You're over today's $5 budget ($5.20)")
+  toasts.length = 0
+  await prompt('t3', 5.9)
+  expect(toasts.some(t => t.includes('budget'))).toBe(false)
+  expect(stored.get('budgetAlerts')).toEqual([`${daysBefore(0)}|all|daily|cost|5|80`, `${daysBefore(0)}|all|daily|cost|5|100`])
+
+  // The report's summary has each budget.
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  const report = [...files.values()][0] ?? ''
+  expect(report).toContain('| Budget, today (all projects) | $5.20 of $5 (104%) |')
+  expect(report).toContain('| Budget, this week (shop) | $13.20 of $25 (53%) |')
+
+  // In words for a screen reader: no bars, the same figures.
+  reader.isOn = true
+  ui = await mount()
+  const spoken = (await ui.find({ key: 'budget' }))?.text ?? ''
+  expect(spoken).toContain('104%')
+  expect(spoken).toContain('$5.20 of $5 · $0.20 over')
+  expect(spoken).not.toContain('━')
+  await ui.unmount()
+})
+
+test('a budget alert another session raised is not raised again', async ($, on) => {
+  let cost = 3.2
+  const { stored, toasts } = engine(on, () => 88_223, () => cost, WEDNESDAY)
+  stored.set('budgets', { measure: 'cost', all: { cost: { daily: 5, weekly: null } }, projects: {} })
+  stored.set('history', { days: { [daysBefore(0)]: { '/Users/me/code/garden': spent(2.5) } } })
+  // Another session got to 80% first; yesterday's alert has had its day.
+  stored.set('budgetAlerts', [`${daysBefore(0)}|all|daily|cost|5|80`, `${daysBefore(1)}|all|daily|cost|5|80`])
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const prompt = async (turnId: string, costAfter: number) => {
+    await $.turn.start({ text: 'work', turnId })
+    await step($, turnId, 0)
+    cost = costAfter
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId, reason: 'answer', usage: STEP_USAGE })
+  }
+  // $4 of $5: this session reaches 80% too, but says nothing.
+  await prompt('t1', 4.7)
+  expect(toasts.some(t => t.includes('budget'))).toBe(false)
+  // Over it: this session is first there, and the list keeps today's alerts alone.
+  await prompt('t2', 6)
+  expect(toasts).toContain("⛔ You're over today's $5 budget ($5.30)")
+  expect(stored.get('budgetAlerts')).toEqual([`${daysBefore(0)}|all|daily|cost|5|80`, `${daysBefore(0)}|all|daily|cost|5|100`])
+})
+
+test('budget weeks, days and settings', async () => {
+  expect(weekStartKey(WEDNESDAY)).toBe('2026-12-07')
+  expect(weekStartKey(new Date(2026, 11, 7, 0, 1).getTime())).toBe('2026-12-07')
+  expect(weekStartKey(new Date(2026, 11, 13, 23, 59).getTime())).toBe('2026-12-07')
+  expect(periodDays(WEDNESDAY, 'weekly')).toEqual(['2026-12-07', '2026-12-08', '2026-12-09'])
+  expect(periodDays(WEDNESDAY, 'daily')).toEqual(['2026-12-09'])
+
+  expect(budgetsOf('nonsense')).toEqual({
+    measure: 'cost',
+    all: { cost: { daily: null, weekly: null }, tokens: { daily: null, weekly: null } },
+    projects: {},
+  })
+  const saved = budgetsOf({ measure: 'tokens', all: { tokens: { daily: 5e6 } }, projects: { '/x': { cost: { weekly: -1 } } } })
+  expect(saved.all.tokens.daily).toBe(5e6)
+  expect(saved.projects).toEqual({})
+  // A project left with no budget is dropped.
+  const one = withBudget(saved, '/x', 'weekly', 25e6)
+  expect(one.projects['/x']?.tokens.weekly).toBe(25e6)
+  expect(withBudget(one, '/x', 'weekly', null).projects).toEqual({})
 })

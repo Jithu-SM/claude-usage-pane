@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 1.0.1. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.1.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -41,6 +41,9 @@ What's happening in this session, on one screen:
   - When a limit would run out first, an amber or red line says when: "⚠ At this pace it runs out in about 1h 20m".
   - Otherwise the reset line ends with roughly where you'll be, for example "on pace for about 64%".
   - "This pace" is how fast the limit rose over the last hour (the last day for the weekly limit). Until a session has watched long enough, it's the average since the window opened.
+- **Budget:** appears once you set a budget on the Settings tab. Each budget gets a bar and how much is used and left, for example "$6.20 of $10 · $3.80 left". A weekly budget also says when it resets.
+  - The figures count every session and project, from the usage history. Other open sessions add theirs within a minute.
+  - Bars turn amber at 80% and red at 100%.
 - **This prompt / Last prompt:** input, cached and output tokens, requests, context growth and cost. They're live while a prompt runs, then they show the last prompt.
 - **Background:** appears only while there's background work. Each subagent is updated every 5 seconds, with:
   - its status, time running and what it's doing now
@@ -124,6 +127,13 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
   - at this pace a plan limit will run out within 30 minutes, 1 hour or 2 hours (default 1 hour)
 
   Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. The last few alerts are listed here, and **Test alert** shows you how one looks and sounds.
+- **Budget:** set a daily and a weekly budget, in cost or in tokens.
+  - **Budget in** switches between cost and tokens. Each keeps its own amounts, so switching back restores yours.
+  - **All projects** counts every project. The project the session is in can have its own budget too. You can set either or both.
+  - Amounts are picked from a list: $1 to $50 a day and $5 to $250 a week, or 1M to 100M tokens a day and 5M to 500M a week. Tokens count input, cached and output, as the History tab does.
+  - An alert fires at 80% and again at 100%, once per budget each day or week, however many sessions are open. A day follows your local date; a week runs Monday to Sunday.
+  - Budgets only warn: they never stop a prompt. Costs are estimates at API prices, so on a subscription a budget works as a usage cap rather than a spending limit.
+  - Your budgets are saved for every session.
 - **Display:**
   - **Usage lines in the transcript:** turns off the line under each prompt and the line on finished task notices. Turn it back on and the earlier lines come back too.
   - **Usage chip by the message box:** turns off the chip. You can still open the pane with `/usage-pane`, or by right-clicking in the conversation.
@@ -165,7 +175,7 @@ To hide these lines, turn off **Usage lines in the transcript** on the Settings 
 Send `/usage-report`, or press **Save usage report** in the pane's Session section, to save a summary of the session to a Markdown file. It goes in `~/.claude/usage-reports/`, named by date, time and project, for example `2026-12-09-1432-shop.md`. Each save is a new file, so earlier reports are kept.
 
 The report has:
-- **Summary:** the cost estimate, prompts, input and output tokens, context fill and each plan limit with where your pace takes it.
+- **Summary:** the cost estimate, each budget you've set and how much of it is used, prompts, input and output tokens, context fill and each plan limit with where your pace takes it.
 - **Cost by model:** each model's cost, share, requests and tokens, and whether it ran the main conversation or agents.
 - **Costliest prompts:** the five that cost the most.
 - **Prompts:** a table with each prompt's first line, start time, tokens, cache share, requests, context growth, time taken and cost.

@@ -14,6 +14,7 @@ import type {
   AlertState,
   Background,
   BgAgent,
+  BudgetSettings,
   BgTask,
   Cache,
   Category,
@@ -25,6 +26,7 @@ import type {
   Handled,
   History,
   HistoryMetric,
+  HistoryPending,
   HistorySplit,
   MainModels,
   ModelHistory,
@@ -64,6 +66,22 @@ import {
 } from './format'
 import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
+import {
+  amountText,
+  BUDGET_STEPS,
+  budgetAlertKey,
+  budgetName,
+  budgetsOf,
+  budgetStatuses,
+  currentAlertKeys,
+  DEFAULT_BUDGETS,
+  isAnyBudgetSet,
+  levelsReached,
+  NO_AMOUNTS,
+  withBudget,
+  type BudgetPeriod,
+  type BudgetStatus,
+} from './budget'
 import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
 import {
   CARRIED_KEYS,
@@ -209,6 +227,11 @@ const NO_MODELS_PENDING: ModelsPending = { models: {}, agentCosts: {} }
 const modelsPendingAtom = atom({ plugin: 'usage-pane', key: 'modelsPending' } as const, NO_MODELS_PENDING, {
   shape: 'models-pending-1',
 })
+const budgetsAtom = atom({ plugin: 'usage-pane', key: 'budgets' } as const, DEFAULT_BUDGETS as BudgetSettings, {
+  shape: 'budgets-1',
+})
+/** The `$.store` key of the budget alerts already raised this day and week, by any session. */
+const BUDGET_ALERTS_KEY = 'budgetAlerts'
 /** The `$.store` key every session adds its usage to. */
 const HISTORY_KEY = 'history'
 /** The `$.store` key every session adds its usage by model to (from v0.16.0). */
@@ -293,6 +316,7 @@ async function saveReport($: EngineInterface): Promise<string> {
     sessionStartedAt: usage !== null && usage.startedAt > 0 ? usage.startedAt : null,
     costUsd: await read($, costAtom),
     byModel: await modelsNow($),
+    budgets: (await budgetsNow($)).statuses,
     totals: await read($, totalsAtom),
     rows: await read($, rowsAtom),
     rowsKept: MAX_ROWS,
@@ -1161,6 +1185,76 @@ async function setHistorySplit($: EngineInterface, split: HistorySplit): Promise
   await quietly(() => $.store.set('historySplit', split))
 }
 
+/** What this session used since its last history write, its cost rise since then included. */
+function unsavedOf(pending: HistoryPending, costUsd: number | null): DayUsage {
+  const costRise =
+    costUsd !== null && pending.costMark !== null && costUsd >= pending.costMark ? costUsd - pending.costMark : 0
+
+  return {
+    input: pending.input,
+    cached: pending.cached,
+    output: pending.output,
+    costUsd: pending.costUsd + costRise,
+    prompts: pending.prompts,
+  }
+}
+
+/** Each budget as it stands now, this session's unsaved usage included. */
+async function budgetsNow($: EngineInterface): Promise<{ statuses: BudgetStatus[]; project: string | null }> {
+  const settings = await read($, budgetsAtom)
+  const root = await orNull(() => $.session.root())
+  const project = root !== null && root !== '' ? projectOf(root) : null
+  const usage = unsavedOf(await read($, historyPendingAtom), await read($, costAtom))
+  const statuses = budgetStatuses(settings, await read($, historyAtom), { project, usage }, project, await $.clock.now())
+
+  return { statuses, project }
+}
+
+/** "You've used 84% of today's $10 budget ($8.40)", or that it's reached or over. */
+function budgetAlertText(s: BudgetStatus, project: string | null): string {
+  const name = budgetName(s, project !== null ? projectName(project) : null)
+  const used = amountText(s.used, s.measure)
+  if (s.percent < 100) return `You've used ${s.percent}% of ${name} (${used})`
+
+  return s.used > s.limit ? `You're over ${name} (${used})` : `You've reached ${name} (${used})`
+}
+
+/**
+ * Alerts once at 80% and once at 100% of each budget per day or week, whichever session gets
+ * there first: the alerts raised are kept in the store, and a session claims one before raising it.
+ */
+async function checkBudgets($: EngineInterface): Promise<void> {
+  const { statuses, project } = await budgetsNow($)
+  const due = statuses.flatMap(s => levelsReached(s).map(level => ({ s, level, key: budgetAlertKey(s, level) })))
+  if (due.length === 0) return
+  const now = await $.clock.now()
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(BUDGET_ALERTS_KEY, { isVersioned: true })
+    const raised = currentAlertKeys(held.value, now)
+    const fresh = due.filter(d => !raised.includes(d.key))
+    if (fresh.length === 0) return
+    const { isSet } = await $.store.set(BUDGET_ALERTS_KEY, [...raised, ...fresh.map(d => d.key)], {
+      ifVersion: held.version,
+    })
+    if (!isSet) continue
+    // A budget that passed both levels at once says the higher alone.
+    for (const d of fresh) {
+      if (fresh.some(other => other.s === d.s && other.level > d.level)) continue
+      await raiseAlert($, budgetAlertText(d.s, project), d.level >= 100 ? 'error' : 'warning')
+    }
+
+    return
+  }
+}
+
+/** Saves a change to the budgets, for this and every later session, and checks them at once. */
+async function saveBudgets($: EngineInterface, change: (b: BudgetSettings) => BudgetSettings): Promise<void> {
+  const settings = change(await read($, budgetsAtom))
+  await update($, budgetsAtom, () => settings)
+  await quietly(() => $.store.set('budgets', settings))
+  await quietly(() => checkBudgets($))
+}
+
 export const register: Register = on => {
   /** The main-loop reply that is handling task notices, and whose. */
   let handling: { turnId: string; ids: string[] } | null = null
@@ -1189,6 +1283,10 @@ export const register: Register = on => {
     await quietly(async () => {
       const saved = displaySettingsOf(await $.store.get('display'))
       await update($, displayAtom, () => saved)
+    })
+    await quietly(async () => {
+      const saved = budgetsOf(await $.store.get('budgets'))
+      await update($, budgetsAtom, () => saved)
     })
     await quietly(() => refreshAll($))
     await quietly(async () => {
@@ -1238,7 +1336,10 @@ export const register: Register = on => {
         await quietly(() => refreshContentsIfShown($, CONTENTS_STALE_MS))
         // Usage between prompts (background agents), and what other sessions added.
         if (now - (await read($, historyPendingAtom)).syncedAt >= HISTORY_SYNC_MS) {
-          await syncHistory($, await read($, paneOpenAtom))
+          // Budgets count every session's usage: read what the others wrote while any is set.
+          const hasBudget = isAnyBudgetSet(await read($, budgetsAtom))
+          await syncHistory($, hasBudget || (await read($, paneOpenAtom)))
+          if (hasBudget) await quietly(() => checkBudgets($))
         }
       })().catch(() => undefined)
     })
@@ -1498,6 +1599,7 @@ export const register: Register = on => {
     }
     await update($, currentAtom, () => null)
     await syncHistory($)
+    await quietly(() => checkBudgets($))
 
     return result
   })
@@ -2014,6 +2116,7 @@ export const register: Register = on => {
 
     const history = await read($, historyAtom)
     const historyPending = await read($, historyPendingAtom)
+    const budgets = await read($, budgetsAtom)
     const historyMetric = await read($, historyMetricAtom)
     const historySplit = await read($, historySplitAtom)
     const modelHistory = await read($, modelHistoryAtom)
@@ -2179,17 +2282,7 @@ export const register: Register = on => {
       const days = lastDays(now, 7)
       const today = dayKey(now)
       // What this session used since its last write, so today's bar is live.
-      const costRise =
-        costUsd !== null && historyPending.costMark !== null && costUsd >= historyPending.costMark
-          ? costUsd - historyPending.costMark
-          : 0
-      const unsaved: DayUsage = {
-        input: historyPending.input,
-        cached: historyPending.cached,
-        output: historyPending.output,
-        costUsd: historyPending.costUsd + costRise,
-        prompts: historyPending.prompts,
-      }
+      const unsaved = unsavedOf(historyPending, costUsd)
       const dayRows = days.map(d => {
         const saved = history[d.key] ?? {}
         const row =
@@ -2500,6 +2593,60 @@ export const register: Register = on => {
       </Box>
     )
 
+    // Daily and weekly budgets, across all projects and for this one, in cost or tokens.
+    const budgetSection = () => {
+      const steps = BUDGET_STEPS[budgets.measure]
+      const pick = (scope: string, period: BudgetPeriod) => {
+        const amounts = scope === 'all' ? budgets.all : (budgets.projects[scope] ?? NO_AMOUNTS)
+        const value = amounts[budgets.measure][period]
+
+        return (
+          <Select
+            key={`budget-${scope === 'all' ? 'all' : 'project'}-${period}`}
+            label={period === 'daily' ? 'Daily' : 'Weekly'}
+            value={value === null ? 'off' : String(value)}
+            options={levelOptions(steps[period], n => amountText(n, budgets.measure))}
+            onSelect={choice => saveBudgets($, b => withBudget(b, scope, period, levelOf(choice)))}
+          />
+        )
+      }
+
+      return (
+        <Box key="budget-settings" flexDirection="column" gap={1}>
+          {heading('BUDGET')}
+          <Select
+            key="budget-measure"
+            label="Budget in"
+            value={budgets.measure}
+            options={[
+              { value: 'cost', label: 'Cost' },
+              { value: 'tokens', label: 'Tokens' },
+            ]}
+            onSelect={choice => saveBudgets($, b => ({ ...b, measure: choice === 'tokens' ? 'tokens' : 'cost' }))}
+          />
+          <Box flexDirection="column">
+            <Text size="footnote" weight="semibold" dimColor>
+              All projects
+            </Text>
+            {pick('all', 'daily')}
+            {pick('all', 'weekly')}
+          </Box>
+          {project !== null ? (
+            <Box flexDirection="column">
+              <Text size="footnote" weight="semibold" dimColor wrap="truncate-end">
+                {`${projectName(project)} (this project)`}
+              </Text>
+              {pick(project, 'daily')}
+              {pick(project, 'weekly')}
+            </Box>
+          ) : null}
+          <Text size="footnote" dimColor wrap="wrap">
+            Alerts at 80% and 100%, once a day or week. A week runs Monday to Sunday. Costs are estimates at API prices: on a subscription, a budget works as a usage cap.
+          </Text>
+        </Box>
+      )
+    }
+
     // What shows outside the pane, and where the bars turn amber and red.
     const displaySection = () => (
       <Box key="display" flexDirection="column" gap={1}>
@@ -2631,6 +2778,64 @@ export const register: Register = on => {
           })}
         </Box>
       ) : null
+
+    // Each budget set for this project and across all projects: how much of it is used, and left.
+    const budgetBlock = (() => {
+      const statuses = budgetStatuses(budgets, history, { project, usage: unsavedOf(historyPending, costUsd) }, project, now)
+      if (statuses.length === 0) return null
+      const groups = [
+        { key: 'all', label: 'All projects', rows: statuses.filter(s => s.scope === 'all') },
+        {
+          key: 'project',
+          label: project !== null ? `${projectName(project)} (this project)` : '',
+          rows: statuses.filter(s => s.scope !== 'all'),
+        },
+      ].filter(g => g.rows.length > 0)
+      const isLabelled = groups.length > 1 || groups[0]?.key === 'project'
+
+      return (
+        <Box key="budget" flexDirection="column">
+          {heading('BUDGET', budgets.measure === 'tokens' ? 'in tokens' : undefined)}
+          {groups.map(g => (
+            <Box key={`budget-${g.key}`} flexDirection="column">
+              {isLabelled ? (
+                <Text size="footnote" weight="semibold" dimColor wrap="truncate-end">
+                  {g.label}
+                </Text>
+              ) : null}
+              {g.rows.map(s => {
+                const tone = toneOf(s.percent, 80, 100)
+                const left = s.limit - s.used
+                const detail = [
+                  `${amountText(s.used, s.measure)} of ${amountText(s.limit, s.measure)}`,
+                  left >= 0 ? `${amountText(left, s.measure)} left` : `${amountText(-left, s.measure)} over`,
+                  s.period === 'weekly' ? 'resets Mon' : null,
+                ]
+                  .filter(part => part !== null)
+                  .join(' · ')
+
+                return (
+                  <Box key={`budget-${g.key}-${s.period}`} flexDirection="column">
+                    <Box flexDirection="row" gap={1}>
+                      <Text mono dimColor>
+                        {(s.period === 'daily' ? 'Today' : 'This week').padEnd(9)}
+                      </Text>
+                      {bar(Math.min(100, s.percent), Math.max(6, cells - 16), tone ?? 'suggestion')}
+                      <Text bold tabular color={tone}>{`${s.percent}%`}</Text>
+                    </Box>
+                    <Box marginLeft={10}>
+                      <Text size="footnote" tabular dimColor={tone === undefined} color={tone} wrap="wrap">
+                        {detail}
+                      </Text>
+                    </Box>
+                  </Box>
+                )
+              })}
+            </Box>
+          ))}
+        </Box>
+      )
+    })()
 
     const promptBlock = (
       <Box key="prompt" flexDirection="column">
@@ -2943,12 +3148,14 @@ export const register: Register = on => {
             />
           </Box>
             {alertsSection()}
+            {budgetSection()}
             {displaySection()}
           </Box>
         ) : (
           <Box key="tab-now" flexDirection="column" gap={1}>
             {contextBlock}
             {limitsBlock}
+            {budgetBlock}
             {promptBlock}
             {backgroundSection()}
             {sessionBlock}
