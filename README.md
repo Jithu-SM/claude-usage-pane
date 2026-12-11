@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 1.0.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.0.1. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -267,7 +267,7 @@ Start a new session. The first time `usage-pane` starts, it reads what `usage-ba
 - your alert and display settings
 - your Bars show and Split by choices
 
-A toast says when it has done so. It looks only once, and it never overwrites anything `usage-pane` has saved itself.
+A toast says when it has done so. The history is added to whatever `usage-pane` has counted since it started. A setting comes over only if you haven't changed it in `usage-pane` yet. Once it has found usage-band's data, it doesn't look again.
 
 If you update `usage-band` instead, you get its last version, 1.0.0. It doesn't show the pane. It shows a toast each session pointing to the new name, and `/usage-band` prints the two commands above.
 

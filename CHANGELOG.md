@@ -2,6 +2,14 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.0.1] - 2026-12-11
+
+### Fixed
+
+- **Bringing over what usage-band saved now finds the right file.** 1.0.0 worked out which marketplace the mod came from by its folder. A marketplace in a local folder loads its mods from that folder, so the folder named no marketplace, and the import found nothing or the wrong copy. The mod now learns its marketplace from its own store file.
+- The history and history by model are added to what `usage-pane` has counted since it started, day by day, instead of being skipped once it has its own.
+- A 1.0.0 start that found nothing looks again.
+
 ## [1.0.0] - 2026-12-10
 
 ### Changed
@@ -189,6 +197,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.0.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.16.0...v1.0.0
 [0.16.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v0.14.0...v0.15.0

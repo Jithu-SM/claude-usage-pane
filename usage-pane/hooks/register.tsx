@@ -65,7 +65,19 @@ import {
 import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
 import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
-import { CARRIED_KEYS, CARRIED_MARK, marketplaceOf, OLD_NAME, storeFileOf } from './handover'
+import {
+  CARRIED_KEYS,
+  CARRIED_MARK,
+  CARRY_VERSION,
+  marketplaceOf,
+  marketplaceOfStoreFile,
+  MERGED_KEYS,
+  mergeSum,
+  OLD_NAME,
+  PROBE_KEY,
+  shouldCarryOver,
+  storeFileOf,
+} from './handover'
 import {
   addCounts,
   addPrompt,
@@ -320,32 +332,69 @@ async function modelsNow($: EngineInterface) {
 }
 
 /**
- * Brings over what the mod saved as usage-band, before v1.0.0: the history, the settings and
- * the chart choices, each only where nothing is saved yet. Looks once; a failed look tries again
- * at the next start.
+ * Brings over what the mod saved as usage-band, before v1.0.0: the history, added to what this
+ * mod saved, and the settings and chart choices where it has none. Looks once; a failed look
+ * tries again at the next start.
  */
 async function carryOver($: EngineInterface): Promise<void> {
-  if ((await $.store.get(CARRIED_MARK)) !== undefined) return
+  if (!shouldCarryOver(await $.store.get(CARRIED_MARK))) return
   const info = await orNull(() => $.session.info())
   const config = configDirOf(info?.transcriptPath || null)
   if (config === null) return
   const folder = `${config.path}${config.sep}plugins${config.sep}store`
-  const file = (await $.fs.exists(folder))
-    ? storeFileOf(await $.fs.list(folder), OLD_NAME, marketplaceOf($.plugin.root))
-    : null
+  let file: string | null = null
+  if (await $.fs.exists(folder)) {
+    const marketplace = (await ownMarketplace($, folder, config.sep)) ?? marketplaceOf($.plugin.root)
+    file = storeFileOf(await $.fs.list(folder), OLD_NAME, marketplace)
+  }
   const carried: string[] = []
   if (file !== null) {
     const old: unknown = JSON.parse(await $.fs.read(`${folder}${config.sep}${file}`))
     const saved = typeof old === 'object' && old !== null ? (old as Record<string, unknown>) : {}
     for (const key of CARRIED_KEYS) {
-      if (saved[key] === undefined) continue
-      // Only where nothing is saved yet, so a session that started first keeps what it wrote.
-      const { isSet } = await $.store.set(key, saved[key], { ifVersion: 0 })
-      if (isSet) carried.push(key)
+      const value = saved[key]
+      if (value === undefined) continue
+      if (MERGED_KEYS.has(key)) {
+        // Added to what this mod saved since it started: another session may be writing it too.
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const held = await $.store.get(key, { isVersioned: true })
+          const merged = held.value === undefined ? value : mergeSum(held.value, value)
+          if ((await $.store.set(key, merged, { ifVersion: held.version })).isSet) {
+            carried.push(key)
+            break
+          }
+        }
+      } else if ((await $.store.set(key, value, { ifVersion: 0 })).isSet) {
+        // A setting only where none is saved, so a session that started first keeps its own.
+        carried.push(key)
+      }
     }
   }
-  await $.store.set(CARRIED_MARK, { from: file, at: await $.clock.now() })
+  await $.store.set(CARRIED_MARK, { from: file, at: await $.clock.now(), version: CARRY_VERSION })
   if (carried.length > 0) $.ui.toast(`Brought over your usage history and settings from ${OLD_NAME}`)
+}
+
+/**
+ * The marketplace this mod's own store file names: a value saved for a moment shows which file
+ * that is. null when no file holds it.
+ */
+async function ownMarketplace($: EngineInterface, folder: string, sep: string): Promise<string | null> {
+  const probe = `${await $.clock.now()}-${Math.random().toString(36).slice(2)}`
+  await $.store.set(PROBE_KEY, probe)
+  try {
+    for (const entry of await $.fs.list(folder)) {
+      const marketplace = marketplaceOfStoreFile(entry.name, $.plugin.name)
+      if (entry.kind !== 'file' || marketplace === null) continue
+      const saved: unknown = JSON.parse(await $.fs.read(`${folder}${sep}${entry.name}`))
+      if (typeof saved === 'object' && saved !== null && (saved as Record<string, unknown>)[PROBE_KEY] === probe) {
+        return marketplace
+      }
+    }
+
+    return null
+  } finally {
+    await $.store.delete(PROBE_KEY)
+  }
 }
 
 /** Measures again when the Context tab is on screen and what it shows is `staleMs` old. */

@@ -5,7 +5,7 @@ import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, T
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
 import { snippet } from '../hooks/format'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
-import { marketplaceOf, storeFileOf } from '../hooks/handover'
+import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
 import type { BgAgent, PromptUsage } from '../types'
 
@@ -191,6 +191,8 @@ function engine(
   files: Map<string, string>
   /** Files on disk beyond the mod's own, by absolute path: what `$.fs.exists`, `list` and `read` find. */
   disk: Map<string, string>
+  /** Where the mod's own store file is on disk, which always holds what it saved; null: not on disk. */
+  own: { path: string | null }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -205,6 +207,7 @@ function engine(
   const where = { root: '/Users/me/code/shop', transcript: '/Users/me/.claude/projects/-Users-me-code-shop/abc123.jsonl' }
   const files = new Map<string, string>()
   const disk = new Map<string, string>()
+  const own: { path: string | null } = { path: null }
   const reader = { isOn: false }
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: Date.now() })
@@ -225,6 +228,12 @@ function engine(
   })
   // A value a test saved beforehand stands at version 1.
   const versionOf = (key: string) => versions.get(key) ?? (stored.has(key) ? 1 : 0)
+  on('store.delete', (_, e) => {
+    stored.delete(e.key)
+    versions.delete(e.key)
+
+    return { value: undefined } as never
+  })
   on('store.get', (_, e) =>
     e.isVersioned ? { value: stored.get(e.key), version: versionOf(e.key) } : { value: stored.get(e.key) },
   )
@@ -252,14 +261,15 @@ function engine(
     return { value: e.ifVersion !== undefined ? { isSet: true, version: 1 } : undefined } as never
   })
   on('session.messages', () => ({ value: talk.messages }) as never)
-  on('fs.exists', (_, e) => ({ value: [...disk.keys()].some(path => path === e.path || path.startsWith(`${e.path}/`)) }) as never)
+  const onDisk = () => [...disk.keys(), ...(own.path !== null ? [own.path] : [])]
+  on('fs.exists', (_, e) => ({ value: onDisk().some(path => path === e.path || path.startsWith(`${e.path}/`)) }) as never)
   on('fs.list', (_, e) => ({
-    value: [...disk.keys()]
+    value: onDisk()
       .filter(path => path.startsWith(`${e.path}/`) && !path.slice(e.path.length + 1).includes('/'))
       .map(path => ({ name: path.slice(e.path.length + 1), kind: 'file', size: 0, mtimeMs: 0, isLink: false })),
   }) as never)
   on('fs.read', (_, e) => {
-    const text = disk.get(e.path)
+    const text = e.path === own.path ? JSON.stringify(Object.fromEntries(stored)) : disk.get(e.path)
     if (text === undefined) throw new Error(`ENOENT: ${e.path}`)
 
     return { value: text } as never
@@ -341,7 +351,7 @@ function engine(
   })
   on('turn.complete', (_, e) => ({ text: e.answer, usage: e.usage }))
 
-  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk, files, disk }
+  return { sets, panes, places, agents, toasts, sounds, notices, stored, interlopers, where, clock, reader, talk, files, disk, own }
 }
 
 const MINUTE = 60_000
@@ -1802,4 +1812,72 @@ test('which store file is the old one', async () => {
     ),
   ).toBe('usage-band_local-mods-bbbb.json')
   expect(storeFileOf([entry('usage-band_inline-aaaa.json')], 'usage-band', 'local-mods')).toBeNull()
+})
+
+test("the old file is the one from the marketplace the mod's own store file names", async ($, on) => {
+  const { stored, disk, own } = engine(on, () => 88_223)
+  const folder = '/Users/me/.claude/plugins/store'
+  // A marketplace in a local folder loads the mod from there: its folder names no marketplace.
+  own.path = `${folder}/usage-pane_local-mods-4567cdef.json`
+  const day = { input: 1_000, cached: 2_000, output: 300, costUsd: 0.5, prompts: 1 }
+  disk.set(`${folder}/usage-band_local-mods-0123abcd.json`, JSON.stringify({ history: { days: { [localDay(2)]: { '/Users/me/code/garden': day } } } }))
+  disk.set(`${folder}/usage-band_inline-89abcdef.json`, JSON.stringify({ history: { days: { [localDay(3)]: { '/Users/me/code/other': day } } } }))
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  expect((stored.get('carriedOver') as { from: string }).from).toBe('usage-band_local-mods-0123abcd.json')
+  const days = (stored.get('history') as StoredHistory).days
+  expect(days[localDay(2)]?.['/Users/me/code/garden']?.costUsd).toBe(0.5)
+  expect(days[localDay(3)]).toBeUndefined()
+  // The value that told the files apart is gone again.
+  expect(stored.has('storeProbe')).toBe(false)
+})
+
+test('a 1.0.0 start that found nothing looks again, adding to what the mod saved since', async ($, on) => {
+  const { stored, disk, own, toasts } = engine(on, () => 88_223)
+  const folder = '/Users/me/.claude/plugins/store'
+  own.path = `${folder}/usage-pane_local-mods-4567cdef.json`
+  const shop = (costUsd: number, prompts: number) => ({ input: 1_000, cached: 2_000, output: 300, costUsd, prompts })
+  disk.set(
+    `${folder}/usage-band_local-mods-0123abcd.json`,
+    JSON.stringify({
+      history: { days: { [localDay(1)]: { '/Users/me/code/shop': shop(2, 4) }, [localDay(0)]: { '/Users/me/code/shop': shop(1, 2) } } },
+      alerts: { context: 70, limit: 90, promptCost: 2, forecast: 60, sound: false, notify: true },
+    }),
+  )
+  stored.set('carriedOver', { from: null, at: 1 })
+  stored.set('history', { days: { [localDay(0)]: { '/Users/me/code/shop': shop(0.5, 1) } } })
+  stored.set('alerts', { context: 80, limit: 90, promptCost: 1, forecast: 60, sound: true, notify: false })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  const days = (stored.get('history') as StoredHistory).days
+  expect(days[localDay(1)]?.['/Users/me/code/shop']?.prompts).toBe(4)
+  // Today has both: what usage-band counted before the move and what usage-pane counted after.
+  expect(days[localDay(0)]?.['/Users/me/code/shop']?.prompts).toBe(3)
+  expect(days[localDay(0)]?.['/Users/me/code/shop']?.costUsd).toBe(1.5)
+  // A setting the mod has saved stays its own.
+  expect((stored.get('alerts') as { notify: boolean }).notify).toBe(false)
+  expect(stored.get('carriedOver')).toEqual({ from: 'usage-band_local-mods-0123abcd.json', at: expect.anything(), version: 2 } as never)
+  expect(toasts).toContain('Brought over your usage history and settings from usage-band')
+
+  // Once found, it doesn't look again.
+  toasts.length = 0
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect((stored.get('history') as StoredHistory).days[localDay(1)]?.['/Users/me/code/shop']?.prompts).toBe(4)
+  expect(toasts.some(t => t.includes('Brought over'))).toBe(false)
+})
+
+test('store files, marks and merging', async () => {
+  expect(marketplaceOfStoreFile('usage-pane_local-mods-595e16969040.json', 'usage-pane')).toBe('local-mods')
+  expect(marketplaceOfStoreFile('usage-pane_inline-2a726e1da85a.json', 'usage-pane')).toBe('inline')
+  expect(marketplaceOfStoreFile('usage-band_local-mods-595e16969040.json', 'usage-pane')).toBeNull()
+  expect(marketplaceOfStoreFile('usage-pane_local-mods.json', 'usage-pane')).toBeNull()
+
+  expect(shouldCarryOver(undefined)).toBe(true)
+  expect(shouldCarryOver({ from: null, at: 1 })).toBe(true)
+  expect(shouldCarryOver({ from: 'usage-band_inline-aa.json', at: 1 })).toBe(false)
+  expect(shouldCarryOver({ from: null, at: 1, version: 2 })).toBe(false)
+
+  expect(mergeSum({ days: { a: { x: { n: 1, s: 'kept' } } } }, { days: { a: { x: { n: 2, s: 'old' } }, b: { y: { n: 3 } } } })).toEqual({
+    days: { a: { x: { n: 3, s: 'kept' } }, b: { y: { n: 3 } } },
+  })
 })
