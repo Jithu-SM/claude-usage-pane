@@ -85,6 +85,7 @@ import {
   type BudgetPeriod,
   type BudgetStatus,
 } from './budget'
+import { changeText, hasCost, hasUseBefore, recapLine, recapOf, tokensIn, weekKeys, weekLabel } from './recap'
 import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
 import {
   CARRIED_KEYS,
@@ -177,9 +178,10 @@ const DEFAULT_DISPLAY: DisplaySettings = {
   chip: true,
   contextWarn: null,
   limitWarn: { amber: 75, red: 90 },
+  weeklyRecap: true,
 }
 const displayAtom = atom({ plugin: 'usage-pane', key: 'display' } as const, DEFAULT_DISPLAY, {
-  shape: 'display-1',
+  shape: 'display-2',
 })
 /** The levels you can pick for each bar: where it turns amber, then red. */
 const CONTEXT_WARNS: readonly (WarnLevels | null)[] = [
@@ -983,6 +985,7 @@ function displaySettingsOf(value: unknown): DisplaySettings {
     chip: typeof v.chip === 'boolean' ? v.chip : DEFAULT_DISPLAY.chip,
     contextWarn: v.contextWarn === null ? null : (warnLevelsOf(v.contextWarn) ?? DEFAULT_DISPLAY.contextWarn),
     limitWarn: warnLevelsOf(v.limitWarn) ?? DEFAULT_DISPLAY.limitWarn,
+    weeklyRecap: typeof v.weeklyRecap === 'boolean' ? v.weeklyRecap : DEFAULT_DISPLAY.weeklyRecap,
   }
 }
 
@@ -1198,6 +1201,34 @@ async function setHistoryMetric($: EngineInterface, metric: HistoryMetric): Prom
 async function setHistorySplit($: EngineInterface, split: HistorySplit): Promise<void> {
   await update($, historySplitAtom, () => split)
   await quietly(() => $.store.set('historySplit', split))
+}
+
+/** The `$.store` key of the week whose recap a session has shown, by its Monday. */
+const RECAP_KEY = 'recapWeek'
+
+/**
+ * Last week's recap in one line, on the first session of a new week: a session claims the week
+ * in the store before showing it, so sessions started together show it once.
+ */
+async function showWeeklyRecap($: EngineInterface): Promise<void> {
+  if (!(await read($, displayAtom)).weeklyRecap) return
+  const now = await $.clock.now()
+  const week = weekKeys(now, 0)[0] ?? ''
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(RECAP_KEY, { isVersioned: true })
+    if (held.value === week) return
+    const { isSet } = await $.store.set(RECAP_KEY, week, { ifVersion: held.version })
+    if (!isSet) continue
+    const recap = recapOf(
+      await read($, historyAtom),
+      await read($, modelHistoryAtom),
+      now,
+      await read($, historyMetricAtom),
+    )
+    if (recap !== null) $.ui.toast(recapLine(recap), { timeoutMs: 15_000 })
+
+    return
+  }
 }
 
 /** What this session used since its last history write, its cost rise since then included. */
@@ -1570,7 +1601,8 @@ export const register: Register = on => {
       const split = await $.store.get('historySplit')
       if (split === 'project' || split === 'model') await update($, historySplitAtom, () => split)
     })
-    void syncHistory($, true)
+    // The history read first, so a new week's recap has last week in it.
+    void syncHistory($, true).then(() => quietly(() => showWeeklyRecap($)))
     await quietly(() => refreshControls($))
     await quietly(async () => {
       const model = await $.session.model()
@@ -2793,6 +2825,49 @@ export const register: Register = on => {
       )
     }
 
+    // Last week against the week before, Monday to Sunday.
+    const recapSection = () => {
+      const recap = recapOf(history, modelHistory, now, historyMetric)
+      if (recap === null) {
+        // Before any use there's nothing to say; the chart above says it builds up.
+        if (Object.keys(history).length === 0) return null
+
+        return (
+          <Box key="recap" flexDirection="column">
+            {heading('LAST WEEK', weekLabel(weekKeys(now, 1)))}
+            <Text dimColor italic wrap="wrap">
+              {hasUseBefore(history, now) ? 'Nothing used last week' : 'Your first recap comes next Monday'}
+            </Text>
+          </Box>
+        )
+      }
+      const versus = (value: number, before: number, text: string) => {
+        const change = changeText(value, before)
+
+        return change === null ? 'nothing the week before' : `${change} on ${text}`
+      }
+      const share = (percent: number) => `${percent}% of the ${recap.metric === 'cost' ? 'cost' : 'tokens'}`
+
+      return (
+        <Box key="recap" flexDirection="column">
+          {heading('LAST WEEK', recap.label)}
+          {row(
+            'Tokens',
+            compact(tokensIn(recap.week)),
+            versus(tokensIn(recap.week), tokensIn(recap.before), compact(tokensIn(recap.before))),
+          )}
+          {row(
+            'Cost',
+            hasCost(recap.week) ? `~${usd(recap.week.costUsd)}` : '—',
+            hasCost(recap.week) ? versus(recap.week.costUsd, recap.before.costUsd, `~${usd(recap.before.costUsd)}`) : undefined,
+          )}
+          {row('Prompts', String(recap.week.prompts), versus(recap.week.prompts, recap.before.prompts, String(recap.before.prompts)))}
+          {recap.project !== null ? row('Busiest', recap.project.name, share(recap.project.percent)) : null}
+          {recap.model !== null ? row('Top model', recap.model.name, share(recap.model.percent)) : null}
+        </Box>
+      )
+    }
+
     const levelOptions = (values: readonly number[], label: (n: number) => string) => [
       { value: 'off', label: 'Off' },
       ...values.map(n => ({ value: String(n), label: label(n) })),
@@ -2987,6 +3062,18 @@ export const register: Register = on => {
               Open the pane with /usage-pane, or from the right-click menu in the desktop app.
             </Text>
           )}
+          <Select
+            key="show-recap"
+            label="Weekly recap line"
+            value={display.weeklyRecap ? 'on' : 'off'}
+            options={onOff}
+            onSelect={value => saveDisplay($, { weeklyRecap: value === 'on' })}
+          />
+          <Text size="footnote" dimColor wrap="wrap">
+            {display.weeklyRecap
+              ? 'Last week in one line, on the first session of each week. The History tab has it in full.'
+              : 'The History tab still has last week in full.'}
+          </Text>
         </Box>
         <Box flexDirection="column">
           <Select
@@ -3420,6 +3507,7 @@ export const register: Register = on => {
         ) : tab === 'history' ? (
           <Box key="tab-history" flexDirection="column" gap={1}>
             {historySection()}
+            {recapSection()}
           </Box>
         ) : tab === 'settings' ? (
           <Box key="tab-settings" flexDirection="column" gap={1}>

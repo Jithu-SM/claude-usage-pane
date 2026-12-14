@@ -192,6 +192,8 @@ export type DisplaySettings = {
   contextWarn: WarnLevels | null
   /** The plan limit bars' levels. */
   limitWarn: WarnLevels
+  /** Last week's recap in one line, on the first session of each week. */
+  weeklyRecap: boolean
 }
 
 /** Which alerts have fired this session; each re-arms once its figure drops back. */

@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 1.2.1. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.3.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -115,6 +115,22 @@ A bar chart of the last 7 days, one bar per day, split into a colour for each pr
 - Every session adds what it uses, including its subagents and background work, so the chart covers all your sessions, not just the open one.
 - A worktree counts as its repository.
 
+Under the chart, **Last week** recaps the past Monday-to-Sunday week next to the week before it:
+
+```
+LAST WEEK                7–13 Dec
+Tokens    3.5M up 75% on 2M
+Cost      ~$34.00 up 36% on ~$25.00
+Prompts   18 up 50% on 12
+Busiest   shop 86% of the tokens
+Top model Opus 5.5 57% of the tokens
+```
+
+- The busiest project and the top model are ranked by what **Bars show** is set to: tokens or cost.
+- The top model's share counts only what was split by model, so it leaves out the **Not split** part.
+- Weeks follow your local date, the same as weekly budgets.
+- The first session you open in a new week also shows a summary line, for example "Last week (7–13 Dec): 3.5M tokens, up 75% · ~$34.00, up 36% · busiest: shop · mostly Opus 5.5". It shows once a week, however many sessions you open. There's no line after a week with no use.
+
 The history is kept for 60 days. It starts when you install version 0.9.0, so earlier days stay empty. Usage by model starts with version 0.16.0 and is saved separately, so a session still running an older version can't erase it.
 
 ### Settings
@@ -151,6 +167,7 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 - **Display:**
   - **Usage lines in the transcript:** turns off the line under each prompt and the line on finished task notices. Turn it back on and the earlier lines come back too.
   - **Usage chip by the message box:** turns off the chip. You can still open the pane with `/usage-pane`, or by right-clicking in the conversation.
+  - **Weekly recap line:** turns off the line in the first session of each week. The History tab still has last week in full.
   - **Context bar warns:** where the context bar turns amber, then red. The default, **Near auto-compact**, is 15 and 5 points before auto-compact fires (75% and 90% when it's off). You can also pick fixed levels: 50 and 70%, 60 and 80%, 70 and 85%, 80 and 90%, or 85 and 95%.
   - **Plan limit bars warn:** where the 5-hour and weekly bars turn amber, then red. Pick 50 and 75%, 60 and 80%, 75 and 90% (the default), 80 and 95%, or 90 and 98%.
 

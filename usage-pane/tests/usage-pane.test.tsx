@@ -6,6 +6,7 @@ import { fitLabel, targetOf, toolName } from '../hooks/contents'
 import { dayKey, snippet } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
+import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -1328,6 +1329,7 @@ for (const surface of SURFACES) {
       chip: false,
       contextWarn: null,
       limitWarn: { amber: 75, red: 90 },
+      weeklyRecap: true,
     })
     expect((await ui.find({ key: 'display' }))?.text).toContain('Open the pane with /usage-pane')
 
@@ -1395,6 +1397,7 @@ for (const surface of SURFACES) {
       chip: true,
       contextWarn: null,
       limitWarn: { amber: 75, red: 90 },
+      weeklyRecap: true,
     })
     await ui.press({ key: 'tab-now' })
     expect(await colour('context')).toBe('claude')
@@ -2327,4 +2330,198 @@ test('system notifier commands', async () => {
   expect(base64Utf16le('A')).toBe('QQA=')
   expect(base64Utf16le('ab')).toBe('YQBiAA==')
   expect(toastScript('T', "it's $5")).toContain("CreateTextNode('it''s $5')")
+})
+
+// The weekly recap, on Monday 14 Dec 2026: last week ran 7–13 Dec, the week before 30 Nov – 6 Dec.
+const MONDAY = new Date(2026, 11, 14, 10).getTime()
+const weekDay = (offset: number) => dayKey(new Date(2026, 11, 14 + offset, 12).getTime())
+const used = (tokens: number, costUsd: number, prompts = 1) => ({
+  input: tokens / 10,
+  cached: (tokens / 10) * 9,
+  output: 0,
+  costUsd,
+  prompts,
+})
+const SHOP = '/Users/me/code/shop'
+const GARDEN = '/Users/me/code/garden'
+
+/** Two weeks of use: last week 3.5M tokens and $34 over 18 prompts, the week before 2M, $25 and 12. */
+function seedWeeks(stored: Map<string, unknown>) {
+  stored.set('history', {
+    days: {
+      [weekDay(-8)]: { [SHOP]: used(2_000_000, 25, 12) },
+      [weekDay(-7)]: { [SHOP]: used(2_000_000, 20, 10), [GARDEN]: used(500_000, 4, 3) },
+      [weekDay(-1)]: { [SHOP]: used(1_000_000, 10, 5) },
+      // This week's, which the recap leaves out.
+      [weekDay(0)]: { [GARDEN]: used(100_000, 1, 1) },
+    },
+  })
+  stored.set('historyModels', {
+    days: {
+      [weekDay(-7)]: {
+        // The same model with and without a date in its id.
+        [SHOP]: { 'claude-opus-5-5': used(1_500_000, 18), 'claude-opus-5-5-20261101': used(500_000, 2) },
+        [GARDEN]: { 'claude-haiku-5-5': used(500_000, 4) },
+      },
+      [weekDay(-1)]: { [SHOP]: { 'claude-haiku-5-5': used(1_000_000, 10) } },
+    },
+  })
+}
+
+/** Lets what a session start set going in the background finish. */
+async function settle() {
+  for (let i = 0; i < 200; i++) await Promise.resolve()
+}
+
+const recapToasts = (toasts: string[]) => toasts.filter(t => t.startsWith('Last week'))
+
+test('the first session of a new week shows last week in one line, once', async ($, on) => {
+  const { stored, toasts } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  seedWeeks(stored)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  expect(recapToasts(toasts)).toEqual([
+    'Last week (7–13 Dec): 3.5M tokens, up 75% · ~$34.00, up 36% · busiest: shop · mostly Opus 5.5',
+  ])
+  expect(stored.get('recapWeek')).toBe('2026-12-14')
+
+  // A later start in the same week (a reload, another session) says nothing.
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  expect(recapToasts(toasts)).toHaveLength(1)
+})
+
+test('the History tab has last week in full, ranked by what the bars show', async ($, on) => {
+  const { stored } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  seedWeeks(stored)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await ui.press({ key: 'tab-history' })
+  const recap = (await ui.find({ key: 'recap' }))?.text ?? ''
+  for (const part of [
+    'LAST WEEK7–13 Dec',
+    '3.5M',
+    'up 75% on 2M',
+    '~$34.00',
+    'up 36% on ~$25.00',
+    'Prompts',
+    'up 50% on 12',
+    'Busiest',
+    'shop',
+    '86% of the tokens',
+    'Top model',
+    // 2M of the 3.5M split by model; Haiku had 1.5M.
+    'Opus 5.5',
+    '57% of the tokens',
+  ]) {
+    expect(recap).toContain(part)
+  }
+  // By cost: shop had $30 of $34, Opus $20 against Haiku's $14.
+  await ui.select({ key: 'history-metric', value: 'cost' } as never)
+  const byCost = (await ui.find({ key: 'recap' }))?.text ?? ''
+  expect(byCost).toContain('88% of the cost')
+  expect(byCost).toContain('59% of the cost')
+  await ui.unmount()
+})
+
+test("a recap another session showed isn't shown again, and the switch turns the line off", async ($, on) => {
+  const { stored, toasts, interlopers } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  seedWeeks(stored)
+  // Another session claims the week just as this one does.
+  interlopers.push(() => stored.set('recapWeek', '2026-12-14'))
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  expect(recapToasts(toasts)).toEqual([])
+
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await ui.press({ key: 'tab-settings' })
+  expect(propsOf(await ui.drawn(), 'show-recap')?.value).toBe('on')
+  await ui.select({ key: 'show-recap', value: 'off' } as never)
+  expect((stored.get('display') as { weeklyRecap: boolean }).weeklyRecap).toBe(false)
+  expect((await ui.find({ key: 'display' }))?.text ?? '').toContain('The History tab still has last week in full.')
+  await ui.unmount()
+
+  // Switched off, a new week shows no line and claims nothing.
+  stored.set('recapWeek', '2026-12-07')
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  expect(recapToasts(toasts)).toEqual([])
+  expect(stored.get('recapWeek')).toBe('2026-12-07')
+})
+
+test('a week with nothing used shows no line, and the History tab says when the first recap comes', async ($, on) => {
+  const { stored, toasts } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  stored.set('history', { days: { [weekDay(0)]: { [GARDEN]: used(100_000, 1, 1) } } })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  expect(recapToasts(toasts)).toEqual([])
+  expect(stored.get('recapWeek')).toBe('2026-12-14')
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await ui.press({ key: 'tab-history' })
+  expect((await ui.find({ key: 'recap' }))?.text ?? '').toBe('LAST WEEK7–13 DecYour first recap comes next Monday')
+  await ui.unmount()
+})
+
+test('recap weeks, changes and wording', async () => {
+  // Monday to Sunday by the local date.
+  expect(weekKeys(MONDAY, 1)).toEqual([
+    '2026-12-07',
+    '2026-12-08',
+    '2026-12-09',
+    '2026-12-10',
+    '2026-12-11',
+    '2026-12-12',
+    '2026-12-13',
+  ])
+  expect(weekKeys(new Date(2026, 11, 13, 23, 59).getTime(), 0)[0]).toBe('2026-12-07')
+  expect(weekKeys(new Date(2026, 11, 14, 0, 1).getTime(), 0)[0]).toBe('2026-12-14')
+  expect(weekLabel(weekKeys(MONDAY, 1))).toBe('7–13 Dec')
+  expect(weekLabel(weekKeys(new Date(2027, 0, 1, 12).getTime(), 0))).toBe('28 Dec – 3 Jan')
+
+  expect(changeText(150, 100)).toBe('up 50%')
+  expect(changeText(92, 100)).toBe('down 8%')
+  expect(changeText(100.2, 100)).toBe('about the same')
+  expect(changeText(2_500, 100)).toBe('up 25×')
+  expect(changeText(5, 0)).toBeNull()
+
+  // A first week: nothing to compare with.
+  const first = recapOf({ [weekDay(-3)]: { [SHOP]: used(1_000_000, 8, 4) } }, {}, MONDAY, 'tokens')
+  expect(first === null ? '' : recapLine(first)).toBe(
+    'Last week (7–13 Dec): 1M tokens · ~$8.00 · nothing the week before · busiest: shop',
+  )
+  // No cost recorded: ranked by tokens, and the line leaves cost out.
+  const free = recapOf({ [weekDay(-3)]: { [SHOP]: used(1_000_000, 0, 4) } }, {}, MONDAY, 'cost')
+  expect(free?.metric).toBe('tokens')
+  expect(free === null ? '' : recapLine(free)).not.toContain('$')
+  // Two projects with the same folder name are told apart.
+  const twins = recapOf(
+    { [weekDay(-3)]: { '/a/shop': used(3_000_000, 1), '/b/shop': used(1_000_000, 1) } },
+    {},
+    MONDAY,
+    'tokens',
+  )
+  expect(twins?.project).toEqual({ name: 'a/shop', percent: 75 })
+  expect(recapOf({ [weekDay(0)]: { [SHOP]: used(1_000_000, 1) } }, {}, MONDAY, 'tokens')).toBeNull()
+
+  expect(hasUseBefore({ [weekDay(-20)]: { [SHOP]: used(10, 0) } }, MONDAY)).toBe(true)
+  expect(hasUseBefore({ [weekDay(0)]: { [SHOP]: used(10, 0) } }, MONDAY)).toBe(false)
 })

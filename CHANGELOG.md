@@ -2,6 +2,14 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.3.0] - 2026-12-14
+
+### Added
+
+- **Weekly recap.** The first session you open in a new week shows last week in one line: tokens and cost compared with the week before, the busiest project and the most-used model. It shows once a week, however many sessions are open, and there's no line after a week with no use.
+- A **Last week** section on the History tab gives the full version: tokens, cost and prompts against the week before, plus the busiest project and top model with their shares. They're ranked by what **Bars show** is set to.
+- A **Weekly recap line** switch under Settings → Display, on by default.
+
 ## [1.2.1] - 2026-12-14
 
 ### Fixed
@@ -233,6 +241,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.3.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.1...v1.1.0
