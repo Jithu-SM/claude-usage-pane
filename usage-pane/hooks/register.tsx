@@ -7,6 +7,7 @@ import type {
   Register,
   SessionUsage,
   TurnUsage,
+  UiNotifyResult,
 } from 'claude-code'
 
 import type {
@@ -66,6 +67,7 @@ import {
   type Tone,
 } from './format'
 import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
+import { notSentReason, systemNotifyCommand, type Platform } from './notify'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
 import {
   amountText,
@@ -838,7 +840,7 @@ async function raiseAlert($: EngineInterface, text: string, tone: 'warning' | 'e
   const at = await $.clock.now()
   $.ui.toast(`${tone === 'error' ? '⛔' : '⚠'} ${text}`, { timeoutMs: 8000 })
   if (settings.sound) void $.audio.play({ asset: ALERT_SOUND }).catch(() => undefined)
-  if (settings.notify) void $.ui.notify(text, { title: 'Claude usage' }).catch(() => undefined)
+  if (settings.notify) void notifyNow($, text).catch(() => undefined)
   await update($, alertStateAtom, s => ({ ...s, recent: [{ text, tone, at }, ...s.recent].slice(0, ALERTS_KEPT) }))
 }
 
@@ -1291,13 +1293,73 @@ async function canBook($: EngineInterface): Promise<boolean> {
   return surfaces.length > 0 && !surfaces.includes('terminal')
 }
 
+type Sent = { isSent: true; via: string } | { isSent: false; reason: string }
+
+/**
+ * Sends a notification now: through Claude Code's own channel, and where that can't show it
+ * (the Claude desktop app takes none from a mod; a terminal bell shows no text) through the
+ * system's own notifier. A channel turned off in Claude Code's settings, or held back by a hook,
+ * stays so.
+ */
+async function notifyNow($: EngineInterface, text: string): Promise<Sent> {
+  let sent: UiNotifyResult | null = null
+  try {
+    sent = await $.ui.notify(text, { title: NOTIFY_TITLE })
+  } catch {
+    sent = null
+  }
+  if (sent?.isSent === true && sent.channel !== 'terminal_bell') {
+    return { isSent: true, via: sent.channel === 'client' ? 'the Claude app' : 'the terminal' }
+  }
+  if (sent?.isSent === false && (sent.reason === 'disabled' || sent.reason === 'refused')) {
+    return { isSent: false, reason: sent.reason }
+  }
+  const system = await systemNotify($, text)
+  if (system.isSent || sent?.isSent !== true) return system
+
+  return { isSent: true, via: 'the terminal bell' }
+}
+
+/** Raises a notification with the system's own notifier: macOS, Windows (and WSL) or Linux. */
+async function systemNotify($: EngineInterface, text: string): Promise<Sent> {
+  const info = await orNull(() => $.session.info())
+  // On a hosted server it would show on a machine that isn't yours.
+  if (info?.isHosted === true) return { isSent: false, reason: 'hosted' }
+  const platform: Platform = info?.platform ?? 'unknown'
+  const command = systemNotifyCommand(platform, NOTIFY_TITLE, text)
+  if (command === null) return { isSent: false, reason: 'none' }
+  try {
+    const result = await $.process.run(command.argv, { timeoutMs: 15_000 })
+    if (result.exitCode === 0) return { isSent: true, via: command.system }
+
+    return { isSent: false, reason: firstLine(result.stderr) || `the notifier stopped with code ${result.exitCode}` }
+  } catch {
+    return { isSent: false, reason: 'missing' }
+  }
+}
+
+/** Books a notification with the app for `at`: whether an app took it to raise then. */
+async function bookNotify(
+  $: EngineInterface,
+  text: string,
+  options: { key: string; at: number; untilBack?: boolean },
+): Promise<boolean> {
+  try {
+    const sent = await $.ui.notify(text, { title: NOTIFY_TITLE, ...options })
+
+    return sent.isSent && sent.channel === 'client'
+  } catch {
+    return false
+  }
+}
+
 /** A reminder in the session: a pop-up, the alert sound, a line in the recent alerts, and a notification when asked. */
 async function remind($: EngineInterface, text: string, notify: boolean): Promise<void> {
   const settings = await read($, alertSettingsAtom)
   const at = await $.clock.now()
   $.ui.toast(`${alertMark('reminder')} ${text}`, { timeoutMs: 10_000 })
   if (settings.sound) void $.audio.play({ asset: ALERT_SOUND }).catch(() => undefined)
-  if (notify) void $.ui.notify(text, { title: NOTIFY_TITLE }).catch(() => undefined)
+  if (notify) void notifyNow($, text).catch(() => undefined)
   await update($, alertStateAtom, s => ({
     ...s,
     recent: [{ text, tone: 'reminder' as const, at }, ...s.recent].slice(0, ALERTS_KEPT),
@@ -1336,18 +1398,19 @@ async function armLimitReminders($: EngineInterface): Promise<void> {
     const peak = Number.isFinite(resetsAt) ? peakOf(l, tracks[l.kind], resetsAt) : 0
     const isWanted =
       settings.limitReset !== null && Number.isFinite(resetsAt) && resetsAt > now && peak >= settings.limitReset
-    const isBooked = isWanted && canNotify && resetsAt - now <= BOOK_AHEAD_MS
-    const booked = `${resetsAt}|${peak}|${isBooked}`
+    const tryBook = isWanted && canNotify && resetsAt - now <= BOOK_AHEAD_MS
+    const booked = `${resetsAt}|${peak}|${tryBook}`
     const was = limitReminders.get(l.kind)
     if (isWanted && was?.booked === booked) continue
     was?.timer.cancel()
-    if (was?.isBooked && !isBooked) await $.ui.cancelNotify(key).catch(() => undefined)
+    if (was?.isBooked) await $.ui.cancelNotify(key).catch(() => undefined)
     limitReminders.delete(l.kind)
     if (!isWanted) continue
 
     const text = `Your ${limitLabel(l.kind).toLowerCase()} limit has reset. It had reached ${peak}%.`
-    // Sent again under its key, a booked notification replaces the one before: one per reset, however many sessions book it.
-    if (isBooked) await $.ui.notify(text, { title: NOTIFY_TITLE, key, at: resetsAt }).catch(() => undefined)
+    // Sent again under its key, a booked notification replaces the one before: one per reset, however many
+    // sessions book it. Where no app takes it, the timer sends it when it's due.
+    const isBooked = tryBook && (await bookNotify($, text, { key, at: resetsAt }))
     const timer = $.clock.after(resetsAt - now, () => {
       void quietly(() => limitHasReset($, l.kind, resetsAt, text, !isBooked && settings.remindNotify))
     })
@@ -1411,18 +1474,15 @@ async function armCacheReminder($: EngineInterface): Promise<void> {
 
     return
   }
-  const isBooked = settings.remindNotify && (await canBook($))
-  const booked = `${expiresAt}|${mode}|${isBooked}|${compact(tokens)}`
+  const tryBook = settings.remindNotify && (await canBook($))
+  const booked = `${expiresAt}|${mode}|${tryBook}|${compact(tokens)}`
   if (cacheReminder?.booked === booked) return
   await cancelCacheReminder($)
 
   const text = `The prompt cache expires in ${lead === MINUTE_MS ? '1 minute' : '5 minutes'}. Reply before then to keep ${compact(tokens)} tokens cached.`
-  // "When I've left": the app drops it if you're back in the session before it's due.
-  if (isBooked) {
-    await $.ui
-      .notify(text, { title: NOTIFY_TITLE, key: CACHE_NOTICE_KEY, at: dueAt, untilBack: mode === 'away' })
-      .catch(() => undefined)
-  }
+  // "When I've left": an app that takes it drops it if you're back in the session before it's due.
+  const isBooked =
+    tryBook && (await bookNotify($, text, { key: CACHE_NOTICE_KEY, at: dueAt, untilBack: mode === 'away' }))
   const timer = $.clock.after(dueAt - now, () => {
     void quietly(() => cacheIsDue($, booked, text))
   })
@@ -1436,17 +1496,24 @@ async function cacheIsDue($: EngineInterface, booked: string, text: string): Pro
   cacheReminder = null
   const settings = await read($, alertSettingsAtom)
   const notify = !isBooked && settings.remindNotify
-  if (settings.cacheReminder === 'always') await remind($, text, notify)
-  else if (notify) void $.ui.notify(text, { title: NOTIFY_TITLE }).catch(() => undefined)
+  // "When I've left" with no app to hold it: the notification alone, no pop-up in the session.
+  if (settings.cacheReminder === 'always') {
+    await remind($, text, notify)
+  } else if (notify) {
+    const sent = await notifyNow($, text)
+    // Nothing could send it: a pop-up, so it isn't lost. Notifications turned off stay off.
+    if (!sent.isSent && sent.reason !== 'disabled' && sent.reason !== 'refused') await remind($, text, false)
+  }
 }
 
 /** Sends a notification now, to check this computer shows them. */
 async function testNotification($: EngineInterface): Promise<void> {
-  const sent = await $.ui.notify('Test notification: usage reminders reach you like this', { title: NOTIFY_TITLE })
+  const sent = await notifyNow($, 'Test notification: usage reminders reach you like this')
+  const platform: Platform = (await orNull(() => $.session.info()))?.platform ?? 'unknown'
   $.ui.toast(
     sent.isSent
-      ? 'Sent a test notification'
-      : `No notification was sent (${sent.reason === 'disabled' ? "notifications are off in Claude Code's settings" : sent.reason})`,
+      ? `Sent a test notification through ${sent.via}`
+      : `Couldn't send a notification: ${notSentReason(sent.reason, platform)}`,
   )
 }
 
@@ -2834,7 +2901,7 @@ export const register: Register = on => {
           onSelect={value => saveAlerts($, { remindNotify: value === 'on' })}
         />
         <Text size="footnote" dimColor wrap="wrap">
-          In the app, notifications are booked ahead, so a limit reset reaches you on time even if this session has closed, as long as the Claude app is open. "When I've left" is dropped if you're back in the session first. In a terminal they come while the session is open.
+          Notifications go through Claude Code, or through your system's own notifier (macOS, Windows or Linux) where Claude can't show them. A session needs to be open when a reminder is due. "When I've left" sends the notification without a pop-up here.
         </Text>
         <Box>
           <Button key="remind-test" label="Test notification" variant="secondary" onPress={() => testNotification($)} />

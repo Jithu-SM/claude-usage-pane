@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
 
-Version 1.2.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.2.1. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -128,14 +128,18 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 
   Each alert fires once and re-arms when the figure drops back, for example after compacting or when a limit resets. You can turn the sound off, add a system notification, or set any alert to Off. Your choices are saved for every session. The last few alerts are listed here, and **Test alert** shows you how one looks and sounds.
 - **Reminders:** sent as system notifications, so they reach you when you're not looking.
-  - **Plan limit resets:** when a 5-hour or weekly limit that passed 75%, 90% (the default) or 100% resets, for example "Your 5-hour limit has reset. It had reached 96%." In the desktop app the notification is booked for the reset time, so it arrives on time even if this session has closed, as long as the Claude app is open. You get one per reset, however many sessions are open.
+  - **Plan limit resets:** when a 5-hour or weekly limit that passed 75%, 90% (the default) or 100% resets, for example "Your 5-hour limit has reset. It had reached 96%." You get one per reset, however many sessions are open. A session needs to be open at the reset time. Where Claude Code can book a notification ahead, it arrives even if the session has closed, but the desktop app doesn't take bookings from mods yet.
   - **Cache about to expire:** 1 minute before a 5-minute prompt cache expires, or 5 minutes before a 1-hour one, for example "The prompt cache expires in 1 minute. Reply before then to keep 88k tokens cached." Replying in time saves paying to write the cache again. It only comes while nothing is running and the context holds at least 20k tokens.
-    - **When I've left** (the default): the app drops it if you're back in the session before it's due, so it only reaches you once you've stepped away.
+    - **When I've left** (the default): no pop-up in the session, only the notification. Where Claude Code can book it with an app that knows you're back, it's dropped if you return first.
     - **Always:** a pop-up in the session too.
     - **Off.**
   - **As notifications:** on by default, separately from the alerts' System notification switch. Turned off, reminders are pop-ups in the session only.
-  - **Test notification** sends one straight away, so you can check your computer shows them. Notifications follow Claude Code's own notification setting: if that's off, none are sent.
-  - In a terminal, which can't book notifications ahead, reminders come while the session is open.
+  - **Test notification** sends one straight away and says how it went, or why it couldn't. Notifications follow Claude Code's own notification setting: if that's off, none are sent.
+- **How notifications reach you**, for reminders and for the alerts' **System notification** switch: through Claude Code's own channel first. The desktop app doesn't take notifications from mods yet, and a terminal bell shows no text, so in those cases the mod uses your system's own notifier:
+  - **macOS:** `osascript`. Notifications show as coming from Script Editor; allow them in System Settings → Notifications if none appear.
+  - **Windows:** a toast through Windows PowerShell, also from WSL.
+  - **Linux:** `notify-send`, which comes with libnotify on most desktops.
+  - If nothing can send a "When I've left" cache reminder, it shows as a pop-up in the session instead. A session on a hosted server sends no system notifications, since that machine isn't yours.
   - Reminders use the alert sound and show in the recent alerts list with a ⏰ mark. Your choices are saved for every session.
 - **Budget:** set a daily and a weekly budget, in cost or in tokens.
   - **Budget in** switches between cost and tokens. Each keeps its own amounts, so switching back restores yours.

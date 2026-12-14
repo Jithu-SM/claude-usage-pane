@@ -2,6 +2,20 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.2.1] - 2026-12-14
+
+### Fixed
+
+- **Notifications now arrive on macOS, Windows and Linux.** The Claude desktop app doesn't take notifications from mods ("no-surface"), so 1.2.0's reminders never became notifications there. Now, when Claude Code can't show one (in the desktop app, or where a terminal only rings its bell), the mod uses the system's own notifier:
+  - macOS: `osascript`
+  - Windows (and WSL): a toast through Windows PowerShell
+  - Linux: `notify-send`
+
+  This covers the alerts' System notification switch as well as reminders.
+- A cache reminder set to "When I've left" no longer goes missing in the desktop app. 1.2.0 treated it as booked with the app even when the app hadn't taken it. If nothing can send it, it shows as a pop-up.
+- **Test notification** says how it went ("through macOS", "through the Claude app") or why it couldn't, for example notifications turned off in Claude Code or `notify-send` not installed.
+- Notifications turned off in Claude Code's settings stay off, and a session on a hosted server sends no system notifications.
+
 ## [1.2.0] - 2026-12-11
 
 ### Added
@@ -219,6 +233,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.2.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.0.0...v1.0.1

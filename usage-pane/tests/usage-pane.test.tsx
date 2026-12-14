@@ -5,6 +5,7 @@ import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, T
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
 import { dayKey, snippet } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
+import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -183,7 +184,7 @@ function engine(
   stored: Map<string, unknown>
   /** Writes another session makes just before this one's next conditional write. */
   interlopers: (() => void)[]
-  where: { root: string; transcript: string }
+  where: { root: string; transcript: string; platform: string; isHosted: boolean }
   clock: MockClock
   /** What `$.session.info()` says about screen reader mode. */
   reader: { isOn: boolean }
@@ -200,6 +201,11 @@ function engine(
   /** Notifications booked ahead (`at`), and the keys taken back. */
   booked: { text: string; key?: string; at?: number; untilBack?: boolean }[]
   cancelled: string[]
+  /** What `$.ui.notify` answers: an app that raises them, by default. */
+  notifyAnswer: { value: Record<string, unknown> }
+  /** Commands the mod ran, and how they end: an exit code, or not found. */
+  runs: string[][]
+  runAnswer: { value: { exitCode: number; stderr: string } | 'missing' }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -211,11 +217,19 @@ function engine(
   const stored = new Map<string, unknown>()
   const versions = new Map<string, number>()
   const interlopers: (() => void)[] = []
-  const where = { root: '/Users/me/code/shop', transcript: '/Users/me/.claude/projects/-Users-me-code-shop/abc123.jsonl' }
+  const where = {
+    root: '/Users/me/code/shop',
+    transcript: '/Users/me/.claude/projects/-Users-me-code-shop/abc123.jsonl',
+    platform: 'macos',
+    isHosted: false,
+  }
   const files = new Map<string, string>()
   const disk = new Map<string, string>()
   const own: { path: string | null } = { path: null }
   const surfaces = { list: ['desktop'] }
+  const notifyAnswer: { value: Record<string, unknown> } = { value: { isSent: true, channel: 'client' } }
+  const runs: string[][] = []
+  const runAnswer: { value: { exitCode: number; stderr: string } | 'missing' } = { value: { exitCode: 0, stderr: '' } }
   const booked: { text: string; key?: string; at?: number; untilBack?: boolean }[] = []
   const cancelled: string[] = []
   const reader = { isOn: false }
@@ -235,7 +249,7 @@ function engine(
     if (e.at !== undefined) booked.push({ text: e.text, key: e.key, at: e.at, untilBack: e.untilBack })
     else notices.push(e.text)
 
-    return { value: { isSent: true, channel: 'client' } } as never
+    return { value: notifyAnswer.value } as never
   })
   on('ui.cancelNotify', (_, e) => {
     cancelled.push((e as { key: string }).key)
@@ -270,7 +284,15 @@ function engine(
     return { value: e.ifVersion !== undefined ? { isSet: true, version: versions.get(e.key) } : undefined } as never
   })
   on('session.root', () => ({ value: where.root }))
-  on('session.info', () => ({ value: { isScreenReader: reader.isOn, transcriptPath: where.transcript } }) as never)
+  on('session.info', () => ({
+    value: { isScreenReader: reader.isOn, transcriptPath: where.transcript, platform: where.platform, isHosted: where.isHosted },
+  }) as never)
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    if (runAnswer.value === 'missing') throw new Error(`ENOENT: ${e.argv[0]}`)
+
+    return { value: { ...runAnswer.value, stdout: '', isStdoutTruncated: false, isStderrTruncated: false } } as never
+  })
   on('fs.write', (_, e) => {
     if (e.ifVersion === 0 && files.has(e.path)) return { value: { isSet: false, version: 1 } } as never
     files.set(e.path, e.text)
@@ -388,6 +410,9 @@ function engine(
     surfaces,
     booked,
     cancelled,
+    notifyAnswer,
+    runs,
+    runAnswer,
   }
 }
 
@@ -2195,6 +2220,111 @@ test('reminder settings are saved, and the test button sends a notification', as
 
   await ui.press({ key: 'remind-test' })
   expect(notices).toContain('Test notification: usage reminders reach you like this')
-  expect(toasts).toContain('Sent a test notification')
+  expect(toasts).toContain('Sent a test notification through the Claude app')
   await ui.unmount()
+})
+
+const TEST_TEXT = 'Test notification: usage reminders reach you like this'
+
+/** Presses Test notification on the Settings tab. */
+async function pressTest($: Engine) {
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-settings' })
+  await ui.press({ key: 'remind-test' })
+  await ui.unmount()
+}
+
+test('in the desktop app, which takes no notifications from a mod, the system notifier sends them', async ($, on) => {
+  const { clock, notifyAnswer, runs, toasts } = engine(on, () => 88_223)
+  notifyAnswer.value = { isSent: false, reason: 'no-surface' }
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 2 * 3_600_000
+
+  // The reset: no app holds it, so the session's timer sends it, through macOS.
+  await $.session.measure(measuredWith(88_223, 96, resetsAt))
+  // The cache, set to "When I've left": the notification alone, when it's due.
+  const expiresAt = clock.now() + 5 * 60_000
+  await $.session.measure(measuredWith(88_223, 96, resetsAt, { ttl: '5m', expiresAt }))
+  await clock.advance(4 * 60_000 + 1_000)
+  const cacheText = 'The prompt cache expires in 1 minute. Reply before then to keep 88.2k tokens cached.'
+  expect(runs).toContainEqual(['osascript', '-e', 'on run argv', '-e', 'display notification (item 2 of argv) with title (item 1 of argv)', '-e', 'end run', 'Claude usage', cacheText])
+  expect(toasts.some(t => t.includes('prompt cache'))).toBe(false)
+
+  await clock.advance(2 * 3_600_000)
+  const resetText = 'Your 5-hour limit has reset. It had reached 96%.'
+  expect(toasts).toContain(`⏰ ${resetText}`)
+  expect(runs.some(argv => argv.at(-1) === resetText)).toBe(true)
+})
+
+test('Windows, WSL and Linux each use their own notifier', async ($, on) => {
+  const { notifyAnswer, runs, toasts, where, runAnswer } = engine(on, () => 88_223)
+  notifyAnswer.value = { isSent: false, reason: 'no-surface' }
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  where.platform = 'windows'
+  await pressTest($)
+  const windows = runs.at(-1) ?? []
+  expect(windows.slice(0, 4)).toEqual(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand'])
+  expect(windows[4]).toBe(base64Utf16le(toastScript('Claude usage', TEST_TEXT)))
+  expect(toasts).toContain('Sent a test notification through Windows')
+
+  where.platform = 'wsl'
+  await pressTest($)
+  expect(runs.at(-1)?.[0]).toBe('powershell.exe')
+
+  where.platform = 'linux'
+  await pressTest($)
+  expect(runs.at(-1)).toEqual(['notify-send', 'Claude usage', TEST_TEXT])
+  expect(toasts).toContain('Sent a test notification through Linux')
+
+  runAnswer.value = 'missing'
+  await pressTest($)
+  expect(toasts).toContain("Couldn't send a notification: notify-send isn't installed (it comes with libnotify)")
+})
+
+test('notifications turned off in Claude Code stay off, and a hosted session sends none', async ($, on) => {
+  const { notifyAnswer, runs, toasts, where } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  notifyAnswer.value = { isSent: false, reason: 'disabled' }
+  await pressTest($)
+  expect(runs).toEqual([])
+  expect(toasts).toContain("Couldn't send a notification: notifications are off in Claude Code's settings")
+
+  notifyAnswer.value = { isSent: false, reason: 'no-surface' }
+  where.isHosted = true
+  await pressTest($)
+  expect(runs).toEqual([])
+  expect(toasts).toContain("Couldn't send a notification: this session runs on a server, not your computer")
+})
+
+test('a terminal bell shows no text, so the system notifier sends it too', async ($, on) => {
+  const { notifyAnswer, runs, toasts } = engine(on, () => 88_223)
+  notifyAnswer.value = { isSent: true, channel: 'terminal_bell' }
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await pressTest($)
+  expect(runs.at(-1)?.[0]).toBe('osascript')
+  expect(toasts).toContain('Sent a test notification through macOS')
+})
+
+test('a cache reminder nothing can send pops up instead', async ($, on) => {
+  const { clock, notifyAnswer, runAnswer, where, toasts } = engine(on, () => 88_223)
+  notifyAnswer.value = { isSent: false, reason: 'no-surface' }
+  where.platform = 'linux'
+  runAnswer.value = 'missing'
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.session.measure(measuredWith(88_223, 10, clock.now() + 5 * 3_600_000, { ttl: '5m', expiresAt: clock.now() + 5 * 60_000 }))
+  await clock.advance(4 * 60_000 + 1_000)
+  expect(toasts).toContain('⏰ The prompt cache expires in 1 minute. Reply before then to keep 88.2k tokens cached.')
+})
+
+test('system notifier commands', async () => {
+  expect(systemNotifyCommand('macos', 'T', 'x')?.argv[0]).toBe('osascript')
+  expect(systemNotifyCommand('linux', 'T', 'x')).toEqual({ argv: ['notify-send', 'T', 'x'], system: 'Linux' })
+  expect(systemNotifyCommand('wsl', 'T', 'x')?.argv[0]).toBe('powershell.exe')
+  expect(systemNotifyCommand('unknown', 'T', 'x')).toBeNull()
+  // PowerShell takes the script as UTF-16LE in base64; quotes in the text are doubled, not read as code.
+  expect(base64Utf16le('A')).toBe('QQA=')
+  expect(base64Utf16le('ab')).toBe('YQBiAA==')
+  expect(toastScript('T', "it's $5")).toContain("CreateTextNode('it''s $5')")
 })
