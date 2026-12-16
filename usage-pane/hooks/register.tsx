@@ -86,6 +86,7 @@ import {
   type BudgetStatus,
 } from './budget'
 import { changeText, hasCost, hasUseBefore, recapLine, recapOf, tokensIn, weekKeys, weekLabel } from './recap'
+import { ownLine, withCommandOutput, type StatusInput } from './statusline'
 import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
 import {
   CARRIED_KEYS,
@@ -179,9 +180,10 @@ const DEFAULT_DISPLAY: DisplaySettings = {
   contextWarn: null,
   limitWarn: { amber: 75, red: 90 },
   weeklyRecap: true,
+  statusLine: true,
 }
 const displayAtom = atom({ plugin: 'usage-pane', key: 'display' } as const, DEFAULT_DISPLAY, {
-  shape: 'display-2',
+  shape: 'display-3',
 })
 /** The levels you can pick for each bar: where it turns amber, then red. */
 const CONTEXT_WARNS: readonly (WarnLevels | null)[] = [
@@ -986,6 +988,7 @@ function displaySettingsOf(value: unknown): DisplaySettings {
     contextWarn: v.contextWarn === null ? null : (warnLevelsOf(v.contextWarn) ?? DEFAULT_DISPLAY.contextWarn),
     limitWarn: warnLevelsOf(v.limitWarn) ?? DEFAULT_DISPLAY.limitWarn,
     weeklyRecap: typeof v.weeklyRecap === 'boolean' ? v.weeklyRecap : DEFAULT_DISPLAY.weeklyRecap,
+    statusLine: typeof v.statusLine === 'boolean' ? v.statusLine : DEFAULT_DISPLAY.statusLine,
   }
 }
 
@@ -1704,6 +1707,47 @@ export const register: Register = on => {
         module="./chip.tsx"
         props={{ percent: fill?.percent ?? null, color: contextColor(fill, display.contextWarn), isOpen, running }}
       />
+    )
+  })
+
+  // The terminal's status line: the context and the 5-hour limit, for people who never open the
+  // pane. Added to the output of a status line command where there is one, else a row of its own.
+  on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+    if (e.surface !== 'terminal' || e.props.maxRows < 1) return next(e)
+    const display = await read($, displayAtom)
+    if (!display.statusLine) return next(e)
+    // Read so the countdown to the 5-hour reset keeps time.
+    await read($, tickAtom)
+    const input: StatusInput = {
+      fill: await read($, fillAtom),
+      limits: await read($, limitsAtom),
+      contextWarn: display.contextWarn,
+      limitWarn: display.limitWarn,
+      now: await $.clock.now(),
+    }
+    const { text, columns, maxRows } = e.props
+    if (text !== null) {
+      const added = withCommandOutput(text, input, columns, maxRows)
+
+      return next(added !== null ? { ...e, props: { ...e.props, text: added } } : e)
+    }
+    const parts = ownLine(input, columns)
+    if (parts === null) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+
+    return (
+      <Box key="usage-status" flexDirection="column">
+        <Text key="usage-status-line" wrap="truncate-end">
+          {parts.flatMap((p, i) => [
+            ...(i > 0 ? [<Text key={`sep-${i}`} dimColor>{' · '}</Text>] : []),
+            <Text key={`part-${i}`} color={p.tone} dimColor={p.tone === undefined}>
+              {p.label !== '' ? <Text dimColor>{p.label}</Text> : null}
+              {p.figure}
+            </Text>,
+          ])}
+        </Text>
+        {await next(e)}
+      </Box>
     )
   })
 
@@ -3062,6 +3106,16 @@ export const register: Register = on => {
               Open the pane with /usage-pane, or from the right-click menu in the desktop app.
             </Text>
           )}
+          <Select
+            key="show-status-line"
+            label="Status line entry"
+            value={display.statusLine ? 'on' : 'off'}
+            options={onOff}
+            onSelect={value => saveDisplay($, { statusLine: value === 'on' })}
+          />
+          <Text size="footnote" dimColor wrap="wrap">
+            Context and the 5-hour limit in the terminal's status line, added to your own status line if you have one.
+          </Text>
           <Select
             key="show-recap"
             label="Weekly recap line"

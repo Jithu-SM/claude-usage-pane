@@ -2,6 +2,17 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.4.0] - 2026-12-16
+
+### Added
+
+- **Status line entry.** The terminal's status line shows the context and the 5-hour limit, with the time until it resets: `Context 42% · 5h limit 31% · resets in 2h 10m`. It's meant for people who never open the pane.
+  - Figures turn amber and red at the warning levels set under Display.
+  - The weekly limit joins once it reaches its amber level.
+  - The line shortens in a narrow terminal.
+  - With a `statusLine` command in your settings, the figures go at the end of its output instead of replacing it. A status line set by your organization keeps its place, with the figures underneath.
+- A **Status line entry** switch under Settings → Display, on by default.
+
 ## [1.3.0] - 2026-12-14
 
 ### Added
@@ -241,6 +252,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.4.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.1.0...v1.2.0

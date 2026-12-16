@@ -194,6 +194,8 @@ export type DisplaySettings = {
   limitWarn: WarnLevels
   /** Last week's recap in one line, on the first session of each week. */
   weeklyRecap: boolean
+  /** Context and the 5-hour limit in the terminal's status line. */
+  statusLine: boolean
 }
 
 /** Which alerts have fired this session; each re-arms once its figure drops back. */

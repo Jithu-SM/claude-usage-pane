@@ -7,6 +7,7 @@ import { dayKey, snippet } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
+import { statusParts, visibleWidth, withCommandOutput } from '../hooks/statusline'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -1330,6 +1331,7 @@ for (const surface of SURFACES) {
       contextWarn: null,
       limitWarn: { amber: 75, red: 90 },
       weeklyRecap: true,
+      statusLine: true,
     })
     expect((await ui.find({ key: 'display' }))?.text).toContain('Open the pane with /usage-pane')
 
@@ -1398,6 +1400,7 @@ for (const surface of SURFACES) {
       contextWarn: null,
       limitWarn: { amber: 75, red: 90 },
       weeklyRecap: true,
+      statusLine: true,
     })
     await ui.press({ key: 'tab-now' })
     expect(await colour('context')).toBe('claude')
@@ -2524,4 +2527,172 @@ test('recap weeks, changes and wording', async () => {
 
   expect(hasUseBefore({ [weekDay(-20)]: { [SHOP]: used(10, 0) } }, MONDAY)).toBe(true)
   expect(hasUseBefore({ [weekDay(0)]: { [SHOP]: used(10, 0) } }, MONDAY)).toBe(false)
+})
+
+// The terminal's status line.
+type StatusProps = { text: string | null; isManaged: boolean; isWorking: boolean; maxRows: number; columns: number }
+const STATUS: StatusProps = { text: null, isManaged: false, isWorking: false, maxRows: 5, columns: 120 }
+
+/** A measurement with the 5-hour limit resetting at `resetsAt`, and the weekly one. */
+function statusReading(tokens: number, fiveHour: number, resetsAt: number, week = 31) {
+  return {
+    ...usage(tokens),
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: fiveHour, resetsAt: new Date(resetsAt).toISOString() },
+      { kind: 'seven_day', percentUsed: week },
+    ],
+    changed: ['context'],
+  } as never
+}
+
+/** What the mod hands the engine to draw as the status line's text, each time it's drawn. */
+function statusHanded(on: On): (string | null)[] {
+  const handed: (string | null)[] = []
+  on('ui.render', { component: 'StatusLine' } as never, ((_: unknown, e: { props: StatusProps }, next: (e: unknown) => unknown) => {
+    handed.push(e.props.text)
+
+    return next(e)
+  }) as never)
+
+  return handed
+}
+
+/** Draws the status line in a terminal. */
+async function statusLine($: Engine, props: Partial<StatusProps> = {}) {
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'terminal',
+    component: 'StatusLine',
+    props: { ...STATUS, ...props },
+  } as never)
+  const line = async () => (await ui.find({ key: 'usage-status' }))?.text
+
+  return { ui, line }
+}
+
+/** Each figure's colour on the mod's own row, in order: a figure past no level is dim. */
+async function statusColours(ui: { drawn: () => Promise<unknown> }): Promise<unknown[]> {
+  const row = findNode(await ui.drawn(), node => node.props?.key === 'usage-status')
+  const text = (row?.children ?? [])[0] as Drawn | undefined
+
+  return (text?.children ?? [])
+    .map(child => child as Drawn)
+    .filter(child => (child.children ?? []).length === 2)
+    .map(child => child.props?.color ?? 'dim')
+}
+
+test("the terminal's status line shows the context and the 5-hour limit, and keeps time", async ($, on) => {
+  const { clock } = engine(on, () => 168_000)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.session.measure(statusReading(168_000, 31, clock.now() + 130 * MINUTE))
+  const { ui, line } = await statusLine($)
+  // The weekly limit, at 31%, is below its amber level: left out.
+  expect(await line()).toBe('Context 42% · 5h limit 31% · resets in 2h 10m')
+  expect(await statusColours(ui)).toEqual(['dim', 'dim', 'dim'])
+  await clock.advance(10 * MINUTE)
+  expect(await line()).toBe('Context 42% · 5h limit 31% · resets in 2h 0m')
+  await ui.unmount()
+
+  // Narrower terminals get a shorter line, then none; no row to spare, none either.
+  for (const [columns, expected] of [
+    [40, 'ctx 42% · 5h 31% · 2h 0m'],
+    [20, '42% · 5h 31%'],
+    [10, undefined],
+  ] as const) {
+    const narrow = await statusLine($, { columns })
+    expect(await narrow.line()).toBe(expected)
+    await narrow.ui.unmount()
+  }
+  const full = await statusLine($, { maxRows: 0 })
+  expect(await full.line()).toBeUndefined()
+  await full.ui.unmount()
+})
+
+test('past your warning levels the figures turn amber and red, and the weekly limit joins', async ($, on) => {
+  const { clock, stored } = engine(on, () => 240_000)
+  stored.set('display', { contextWarn: { amber: 50, red: 70 }, limitWarn: { amber: 50, red: 75 } })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  // Context at 60%, the 5-hour limit at 80%, the week at 60%.
+  await $.session.measure(statusReading(240_000, 80, clock.now() + 60 * MINUTE, 60))
+  const { ui, line } = await statusLine($)
+  expect(await line()).toBe('Context 60% · 5h limit 80% · resets in 1h 0m · week 60%')
+  expect(await statusColours(ui)).toEqual(['warning', 'error', 'dim', 'warning'])
+  await ui.unmount()
+
+  // An organization's status line is drawn above: the mod's row goes under it.
+  const managed = await statusLine($, { isManaged: true })
+  expect(await managed.line()).toBe('Context 60% · 5h limit 80% · resets in 1h 0m · week 60%')
+  await managed.ui.unmount()
+})
+
+test("your own status line command's output keeps its rows, with the figures added", async ($, on) => {
+  const { clock } = engine(on, () => 240_000)
+  const handed = statusHanded(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.session.measure(statusReading(240_000, 80, clock.now() + 130 * MINUTE))
+
+  // At the end of its last row, in its own style; the 5-hour figure past 75% in yellow.
+  let drawn = await statusLine($, { text: '~/code/shop main' })
+  expect(handed.at(-1)).toBe('~/code/shop main · ctx 60% · 5h \u001b[33m80%\u001b[39m · 2h 10m')
+  expect(await drawn.line()).toBeUndefined()
+  await drawn.ui.unmount()
+
+  // No room at the end of a long row: a row of its own under it, where one is spare.
+  const long = `~/code/shop \u001b[1m${'x'.repeat(100)}\u001b[0m`
+  drawn = await statusLine($, { text: `branch main\n${long}` })
+  expect(handed.at(-1)).toBe(
+    `branch main\n${long}\nContext 60% · 5h limit \u001b[33m80%\u001b[39m · resets in 2h 10m`,
+  )
+  await drawn.ui.unmount()
+
+  // None spare: the output as it was.
+  drawn = await statusLine($, { text: `branch main\n${long}`, maxRows: 2 })
+  expect(handed.at(-1)).toBe(`branch main\n${long}`)
+  await drawn.ui.unmount()
+})
+
+test('the status line entry can be switched off', async ($, on) => {
+  const { stored } = engine(on, () => 168_000)
+  const handed = statusHanded(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const pane = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'terminal',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await pane.press({ key: 'tab-settings' })
+  expect(propsOf(await pane.drawn(), 'show-status-line')?.value).toBe('on')
+  await pane.select({ key: 'show-status-line', value: 'off' } as never)
+  expect((stored.get('display') as { statusLine: boolean }).statusLine).toBe(false)
+  await pane.unmount()
+
+  const own = await statusLine($)
+  expect(await own.line()).toBeUndefined()
+  await own.ui.unmount()
+  const command = await statusLine($, { text: '~/code/shop main' })
+  expect(handed.at(-1)).toBe('~/code/shop main')
+  await command.ui.unmount()
+})
+
+test('status line figures, widths and rows', async () => {
+  const fill = { tokens: 168_000, window: 400_000, percent: 42, compactAt: 368_000, categories: [] }
+  const base = { fill, limits: [], contextWarn: null, limitWarn: { amber: 75, red: 90 }, now: 0 }
+  // No plan limits (an API key): the context alone. Before the first reply: nothing.
+  expect(statusParts(base, 'long')).toEqual([{ label: 'Context ', figure: '42%', tone: undefined }])
+  expect(statusParts({ ...base, fill: null }, 'long')).toEqual([])
+  expect(statusParts({ ...base, fill: { ...fill, tokens: null, percent: null } }, 'long')).toEqual([])
+  // Near auto-compact (92% here): amber 15 points before it, red 5.
+  expect(statusParts({ ...base, fill: { ...fill, percent: 80 } }, 'short')[0]?.tone).toBe('warning')
+  expect(statusParts({ ...base, fill: { ...fill, percent: 88 } }, 'short')[0]?.tone).toBe('error')
+  // A reset already past, or not given, has no countdown.
+  const past = [{ kind: 'five_hour', percentUsed: 10, resetsAt: new Date(0).toISOString() }]
+  expect(statusParts({ ...base, limits: past, now: 1_000 }, 'long').map(p => p.figure)).toEqual(['42%', '10%'])
+
+  // Styles and links take no columns.
+  expect(visibleWidth('\u001b[1;32mmain\u001b[0m')).toBe(4)
+  expect(visibleWidth('\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007')).toBe(4)
+  // No room anywhere: the output as it was.
+  expect(withCommandOutput('x'.repeat(30), base, 30, 1)).toBeNull()
 })

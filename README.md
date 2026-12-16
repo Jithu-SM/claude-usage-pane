@@ -1,8 +1,8 @@
 # Usage pane (Claude Code mod)
 
-A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, and token counts on each task.
+A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.3.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.4.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -167,6 +167,7 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 - **Display:**
   - **Usage lines in the transcript:** turns off the line under each prompt and the line on finished task notices. Turn it back on and the earlier lines come back too.
   - **Usage chip by the message box:** turns off the chip. You can still open the pane with `/usage-pane`, or by right-clicking in the conversation.
+  - **Status line entry:** turns off the context and 5-hour limit in the terminal's status line. See [In the status line](#in-the-status-line).
   - **Weekly recap line:** turns off the line in the first session of each week. The History tab still has last week in full.
   - **Context bar warns:** where the context bar turns amber, then red. The default, **Near auto-compact**, is 15 and 5 points before auto-compact fires (75% and 90% when it's off). You can also pick fixed levels: 50 and 70%, 60 and 80%, 70 and 85%, 80 and 90%, or 85 and 95%.
   - **Plan limit bars warn:** where the 5-hour and weekly bars turn amber, then red. Pick 50 and 75%, 60 and 80%, 75 and 90% (the default), 80 and 95%, or 90 and 98%.
@@ -180,6 +181,23 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 - **Not colour alone:** warnings carry a ⚠ mark as well as their amber or red colour.
 
 The minimized pane shows the context %, anything running in the background, and each plan limit with the time left when it would run out.
+
+## In the status line
+
+In the terminal, the status line under the prompt shows the context and the 5-hour limit, so you can keep an eye on them without opening the pane:
+
+```
+Context 42% · 5h limit 31% · resets in 2h 10m
+```
+
+- It updates as the context fills, and the countdown keeps time.
+- Each figure turns amber, then red, at the warning levels set under **Display**, the same as the pane's bars.
+- The weekly limit joins once it reaches its amber level, for example `· week 82%`.
+- In a narrow terminal it shortens to `ctx 42% · 5h 31% · 2h 10m`, then `42% · 5h 31%`.
+- Sessions without plan limits, such as those using an API key, show the context alone. Nothing shows until the first reply gives the context a figure.
+- If your settings name a `statusLine` command, the figures go at the end of its output, for example `~/code/shop main · ctx 42% · 5h 31% · 2h 10m`. Your line keeps its styling, and the figures turn yellow or red past the warning levels. When there's no room at the end, they go on a row of their own under it.
+- A status line set by your organization keeps its place, and the figures go on a row under it.
+- The mod never changes your settings. The desktop app and VS Code have no such status line, so nothing changes there. The desktop app has the Usage chip instead.
 
 ## In the transcript and task list
 
