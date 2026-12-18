@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.4.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.5.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -131,6 +131,8 @@ Top model Opus 5.5 57% of the tokens
 - Weeks follow your local date, the same as weekly budgets.
 - The first session you open in a new week also shows a summary line, for example "Last week (7–13 Dec): 3.5M tokens, up 75% · ~$34.00, up 36% · busiest: shop · mostly Opus 5.5". It shows once a week, however many sessions you open. There's no line after a week with no use.
 
+**Export as CSV**, at the bottom of the tab, saves the whole history to a file for a spreadsheet. See [Export the history as CSV](#export-the-history-as-csv).
+
 The history is kept for 60 days. It starts when you install version 0.9.0, so earlier days stay empty. Usage by model starts with version 0.16.0 and is saved separately, so a session still running an older version can't erase it.
 
 ### Settings
@@ -234,6 +236,28 @@ The report has:
 
 It covers the prompts since the mod loaded in this session, up to the last 300. Prompts sent before version 0.14.0 show without their text. If Claude Code's folder can't be found, reports go in `.claude/usage-reports/` inside the project.
 
+## Export the history as CSV
+
+Send `/usage-export`, or press **Export as CSV** on the History tab, to save your usage history to a CSV file, for a spreadsheet or for expense tracking. It goes in `~/.claude/usage-reports/`, named by date, for example `usage-history-2026-12-18.csv`. Another export on the same day gets `-2`, so nothing is overwritten. A link on the History tab opens the last one.
+
+The file has one row per day, project and model, for all 60 days kept, oldest first:
+
+```
+date,project,project_path,model,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd_estimate
+2026-12-07,shop,/Users/you/code/shop,Haiku 5.5,40000,300000,2000,342000,0.8120
+2026-12-07,shop,/Users/you/code/shop,Opus 5.5,120000,1080000,9000,1209000,12.4031
+2026-12-07,shop,/Users/you/code/shop,Not split,5000,20000,500,25500,0.3100
+```
+
+- **Every session counts:** the file covers every session and project, including what other open sessions have saved, and this session's latest use.
+- **Not split rows:** each day and project gets one for whatever its total has beyond what was counted by model: days before version 0.16.0, compaction, and other spend not tied to one model. Adding up any column gives the History tab's totals.
+- **Models:** the same model with and without a date in its id is one row.
+- **Skipped days:** days with no use have no rows.
+- **Today:** its rows count what has been used so far.
+- **No prompts column:** prompts are only counted per project and day, not per model, so a prompt count on each row would add up wrong.
+- **Cost:** the figures are estimates at API prices, so the column is `cost_usd_estimate`.
+- **Spreadsheets:** the file is UTF-8 with a byte-order mark, so Excel, Numbers and Google Sheets read non-English characters in project names correctly. Commas and quotes in folder names are quoted.
+
 ## Opening the pane
 
 It opens when a session starts. To open it again (or close it):
@@ -336,6 +360,7 @@ If you update `usage-band` instead, you get its last version, 1.0.0. It doesn't 
 - Your usage history and settings are saved on your computer, in Claude Code's plugin store under `~/.claude/plugins/store/`.
 - On its first start, the mod reads the file `usage-band` saved in that folder, if there is one, to bring your history and settings over. It reads nothing else there.
 - Usage reports are saved only when you ask, in `~/.claude/usage-reports/`. They include the first line of each prompt, so check one before you share it.
+- CSV exports are saved there too, only when you ask. They include each project's folder path.
 - Costs are estimates at API list prices, not your bill. On a subscription, usage inside your plan isn't charged in dollars.
 
 ## Develop

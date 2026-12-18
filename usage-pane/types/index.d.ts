@@ -360,6 +360,7 @@ declare module 'claude-code' {
       alertState: Shaped<AlertState>
       display: Shaped<DisplaySettings>
       lastReport: Shaped<SavedReport | null>
+      lastExport: Shaped<SavedReport | null>
       totals: Shaped<Totals>
       costUsd: number | null
       costGuessed: boolean

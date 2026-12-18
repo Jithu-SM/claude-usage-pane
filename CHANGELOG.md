@@ -2,6 +2,16 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.5.0] - 2026-12-18
+
+### Added
+
+- **Export the history as CSV.** Send `/usage-export`, or press **Export as CSV** on the History tab, to save all 60 days of usage to `~/.claude/usage-reports/usage-history-<date>.csv`, for a spreadsheet or expense tracking.
+  - One row per day, project and model, with input, cached, output and total tokens and the cost estimate.
+  - A **Not split** row per day and project covers what wasn't counted by model, so the columns add up to the History tab's totals.
+  - The file includes every session's usage, this session's latest included. It's UTF-8 with a byte-order mark so spreadsheets read names correctly.
+  - Each export is a new file. A link on the History tab opens the last one.
+
 ## [1.4.0] - 2026-12-16
 
 ### Added
@@ -252,6 +262,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.5.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.0...v1.2.1

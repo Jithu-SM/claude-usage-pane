@@ -87,6 +87,7 @@ import {
 } from './budget'
 import { changeText, hasCost, hasUseBefore, recapLine, recapOf, tokensIn, weekKeys, weekLabel } from './recap'
 import { ownLine, withCommandOutput, type StatusInput } from './statusline'
+import { csvText, exportFileName, historyRows } from './csv'
 import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
 import {
   CARRIED_KEYS,
@@ -173,6 +174,9 @@ const alertStateAtom = atom(
 )
 const lastReportAtom = atom({ plugin: 'usage-pane', key: 'lastReport' } as const, null as SavedReport | null, {
   shape: 'last-report-1',
+})
+const lastExportAtom = atom({ plugin: 'usage-pane', key: 'lastExport' } as const, null as SavedReport | null, {
+  shape: 'last-export-1',
 })
 const DEFAULT_DISPLAY: DisplaySettings = {
   transcriptLines: true,
@@ -352,6 +356,43 @@ async function saveReport($: EngineInterface): Promise<string> {
     }
   }
   throw new Error('a report with that name already exists')
+}
+
+/**
+ * Saves the whole usage history, every session's and every day kept, as CSV beside the usage
+ * reports; each export is a new file. Resolves to its path, or null with no history to export.
+ */
+async function exportHistory($: EngineInterface): Promise<string | null> {
+  // This session's latest usage written first, and what other sessions wrote read.
+  await syncHistory($, true)
+  const rows = historyRows(await read($, historyAtom), await read($, modelHistoryAtom))
+  if (rows.length === 0) return null
+  const now = await $.clock.now()
+  const info = await orNull(() => $.session.info())
+  const root = await orNull(() => $.session.root())
+  const dir = reportsDir(info?.transcriptPath || null, root)
+  const text = csvText(rows)
+  for (let n = 1; n <= 20; n += 1) {
+    const path = `${dir}/${exportFileName(dayKey(now), n)}`
+    const answer = await $.fs.write(path, text, { ifVersion: 0 })
+    if (answer.isSet) {
+      await update($, lastExportAtom, () => ({ path, at: now }))
+
+      return path
+    }
+  }
+  throw new Error("today's exports already go up to -20")
+}
+
+/** Says where the history went, or why it didn't. */
+async function exportMessage($: EngineInterface): Promise<string> {
+  try {
+    const path = await exportHistory($)
+
+    return path === null ? 'No usage history to export yet' : `Usage history saved to ${shortPath(path, [])}`
+  } catch (error) {
+    return `Couldn't export the usage history: ${String(error)}`
+  }
 }
 
 /** The session's cost by model, from the pane's figures now. */
@@ -1577,6 +1618,12 @@ export const register: Register = on => {
         description: "Save a report of this session's prompts, agents, context and cost to a Markdown file",
       }),
     )
+    await quietly(() =>
+      $.command.register({
+        name: 'usage-export',
+        description: 'Save your usage history (60 days, by project and model) to a CSV file for a spreadsheet',
+      }),
+    )
     void openPane($).catch(() => undefined)
 
     await quietly(() => carryOver($))
@@ -1669,6 +1716,8 @@ export const register: Register = on => {
       return { text: `Couldn't save the usage report: ${String(error)}` }
     }
   })
+
+  on('command.run', { command: 'usage-export' }, async $ => ({ text: await exportMessage($) }))
 
   // -------------------------------------------------------------------------
   // Other ways in: a chip beside the message box, and a right-click menu row.
@@ -2341,6 +2390,7 @@ export const register: Register = on => {
     const tab = await read($, paneTabAtom)
     const contents = await read($, contentsAtom)
     const lastReport = await read($, lastReportAtom)
+    const lastExport = await read($, lastExportAtom)
     const byModel = modelBreakdown({
       main: await read($, mainModelsAtom),
       current,
@@ -2911,6 +2961,32 @@ export const register: Register = on => {
         </Box>
       )
     }
+
+    // Every day kept, by project and model, as a file for a spreadsheet.
+    const exportSection = () =>
+      Object.keys(history).length === 0 && Object.keys(modelHistory).length === 0 ? null : (
+        <Box key="export" flexDirection="column">
+          <Box>
+            <Button
+              key="export-csv"
+              label="Export as CSV"
+              variant="secondary"
+              onPress={async () => $.ui.toast(await exportMessage($))}
+            />
+          </Box>
+          <Text size="footnote" dimColor wrap="wrap">
+            All 60 days, one row per day, project and model.
+          </Text>
+          {/* A file: link opens on every surface in Markdown, where a Link takes only https. */}
+          {lastExport !== null ? (
+            <Markdown
+              key="open-export"
+              dimColor
+              text={`[Open the ${clockTime(lastExport.at)} CSV](${fileUrl(lastExport.path)})`}
+            />
+          ) : null}
+        </Box>
+      )
 
     const levelOptions = (values: readonly number[], label: (n: number) => string) => [
       { value: 'off', label: 'Off' },
@@ -3562,6 +3638,7 @@ export const register: Register = on => {
           <Box key="tab-history" flexDirection="column" gap={1}>
             {historySection()}
             {recapSection()}
+            {exportSection()}
           </Box>
         ) : tab === 'settings' ? (
           <Box key="tab-settings" flexDirection="column" gap={1}>

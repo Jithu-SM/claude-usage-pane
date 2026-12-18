@@ -8,6 +8,7 @@ import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
 import { statusParts, visibleWidth, withCommandOutput } from '../hooks/statusline'
+import { csvField, csvText, exportFileName, historyRows } from '../hooks/csv'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -2695,4 +2696,124 @@ test('status line figures, widths and rows', async () => {
   expect(visibleWidth('\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007')).toBe(4)
   // No room anywhere: the output as it was.
   expect(withCommandOutput('x'.repeat(30), base, 30, 1)).toBeNull()
+})
+
+// The CSV export.
+const EXPORTS = '/Users/me/.claude/usage-reports'
+const HEADER = 'date,project,project_path,model,input_tokens,cached_tokens,output_tokens,total_tokens,cost_usd_estimate'
+
+/** A saved CSV's rows, its byte-order mark and header checked. */
+function csvLines(text: string | undefined): string[] {
+  expect(text?.startsWith('\uFEFF')).toBe(true)
+  const lines = (text ?? '').slice(1).split('\r\n')
+  expect(lines[0]).toBe(HEADER)
+  expect(lines.at(-1)).toBe('')
+
+  return lines.slice(1, -1)
+}
+
+test('the History tab exports every day, project and model as CSV, and links to it', async ($, on) => {
+  const { stored, files, toasts } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  seedWeeks(stored)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await settle()
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await ui.press({ key: 'tab-history' })
+  expect(propsOf(await ui.drawn(), 'open-export')).toBeUndefined()
+
+  await ui.press({ key: 'export-csv' })
+  const path = `${EXPORTS}/usage-history-2026-12-14.csv`
+  expect(toasts.at(-1)).toBe('Usage history saved to ~/.claude/usage-reports/usage-history-2026-12-14.csv')
+  // Days with no use have no rows. A day before usage by model is one "Not split" row; the two ids
+  // of Opus 5.5 are one model; a day counted in full by model has no "Not split" row.
+  const rows = csvLines(files.get(path))
+  expect(rows).toEqual([
+    '2026-12-06,shop,/Users/me/code/shop,Not split,200000,1800000,0,2000000,25.0000',
+    '2026-12-07,garden,/Users/me/code/garden,Haiku 5.5,50000,450000,0,500000,4.0000',
+    '2026-12-07,shop,/Users/me/code/shop,Opus 5.5,200000,1800000,0,2000000,20.0000',
+    '2026-12-13,shop,/Users/me/code/shop,Haiku 5.5,100000,900000,0,1000000,10.0000',
+    '2026-12-14,garden,/Users/me/code/garden,Not split,10000,90000,0,100000,1.0000',
+  ])
+  // The cost adds up to every day's total.
+  expect(rows.reduce((sum, row) => sum + Number(row.split(',').at(-1)), 0)).toBe(60)
+  expect(String(propsOf(await ui.drawn(), 'open-export')?.text)).toContain(`(file://${path})`)
+
+  // Another export the same day is a new file.
+  await ui.press({ key: 'export-csv' })
+  expect(files.has(`${EXPORTS}/usage-history-2026-12-14-2.csv`)).toBe(true)
+  await ui.unmount()
+})
+
+test("/usage-export saves this session's latest use and what other sessions wrote", async ($, on) => {
+  const { stored, files } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  // A prompt still running: its usage so far isn't written yet.
+  await $.turn.start({ text: 'add a cart', turnId: 't1' })
+  await step($, 't1', 0)
+  // Another session wrote its own usage meanwhile.
+  stored.set('history', { days: { [weekDay(0)]: { [GARDEN]: used(100_000, 1, 1) } } })
+
+  const answer = (await $.command.run({ command: 'usage-export', args: '' } as never)) as { text?: string }
+  expect(answer.text).toBe('Usage history saved to ~/.claude/usage-reports/usage-history-2026-12-14.csv')
+  const rows = csvLines(files.get(`${EXPORTS}/usage-history-2026-12-14.csv`))
+  expect(rows).toContain('2026-12-14,garden,/Users/me/code/garden,Not split,10000,90000,0,100000,1.0000')
+  expect(rows.some(row => row.startsWith('2026-12-14,shop,/Users/me/code/shop,'))).toBe(true)
+})
+
+test('with no usage history, the export saves nothing', async ($, on) => {
+  const { files } = engine(on, () => 88_223, () => 3.2, MONDAY)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const answer = (await $.command.run({ command: 'usage-export', args: '' } as never)) as { text?: string }
+  expect(answer.text).toBe('No usage history to export yet')
+  expect([...files.keys()].some(path => path.endsWith('.csv'))).toBe(false)
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await ui.press({ key: 'tab-history' })
+  expect(await ui.find({ key: 'export' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('CSV rows, fields and names', async () => {
+  // Commas, quotes and leading spaces are quoted; a field that starts like a formula isn't one.
+  expect(csvField('/Users/me/code/my shop')).toBe('/Users/me/code/my shop')
+  expect(csvField('a,b')).toBe('"a,b"')
+  expect(csvField('say "hi"')).toBe('"say ""hi"""')
+  expect(csvField(' lead')).toBe('" lead"')
+  expect(csvField('=SUM(A1)')).toBe("'=SUM(A1)")
+  expect(csvField('-x,y')).toBe(`"'-x,y"`)
+
+  // Part of a day counted by model: the rest is "Not split". Usage by model with no total (a
+  // write that didn't land) still gets its rows.
+  const rows = historyRows(
+    {
+      '2026-12-01': { '/w/a,b': used(1_000_000, 10, 2) },
+    },
+    {
+      '2026-12-01': { '/w/a,b': { 'claude-sonnet-5-5': used(600_000, 7) } },
+      '2026-12-02': { '/w/c': { 'claude-sonnet-5-5': used(10_000, 0.5) } },
+    },
+  )
+  expect(csvText(rows)).toBe(
+    [
+      `\uFEFF${HEADER}`,
+      '2026-12-01,"a,b","/w/a,b",Sonnet 5.5,60000,540000,0,600000,7.0000',
+      '2026-12-01,"a,b","/w/a,b",Not split,40000,360000,0,400000,3.0000',
+      '2026-12-02,c,/w/c,Sonnet 5.5,1000,9000,0,10000,0.5000',
+      '',
+    ].join('\r\n'),
+  )
+  expect(historyRows({}, {})).toEqual([])
+  expect(exportFileName('2026-12-18', 1)).toBe('usage-history-2026-12-18.csv')
+  expect(exportFileName('2026-12-18', 3)).toBe('usage-history-2026-12-18-3.csv')
 })
