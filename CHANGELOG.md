@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.9] - 2026-12-21
+
+### Fixed
+
+- **A day's cost could be counted twice.** The history counts the session's cost estimate as it rises, and took any lower figure to mean the conversation had started over, so it added the whole figure again. A cost reading that landed late did that. So did `/resume` inside a running session, which also counted the resumed conversation's earlier cost. Either one inflated the History tab, the CSV export and budgets, and could fire a budget alert. A slightly lower reading now adds nothing. After `/clear` or a resume, the cost counts on from the new conversation's first reading.
+
 ## [1.7.8] - 2026-12-21
 
 ### Fixed
@@ -330,6 +336,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.9]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.5...v1.7.6

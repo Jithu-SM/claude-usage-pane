@@ -1409,10 +1409,12 @@ async function countCost($: EngineInterface): Promise<void> {
   if (cost === null || cost === pending.costMark) return
   await update($, historyPendingAtom, p => {
     if (p.costMark === null) return { ...p, costMark: cost }
-    // A lower figure means the session started over (/clear): all of it is new.
-    const rise = cost >= p.costMark ? cost - p.costMark : cost
+    if (cost >= p.costMark) return { ...p, costUsd: p.costUsd + cost - p.costMark, costMark: cost }
+    // Far lower, the conversation started over without its end reaching here: all of it is new.
+    if (cost < p.costMark / 2) return { ...p, costUsd: p.costUsd + cost, costMark: cost }
 
-    return { ...p, costUsd: p.costUsd + rise, costMark: cost }
+    // A little lower is a reading that landed late: nothing to add, and the mark stays.
+    return p
   })
 }
 
@@ -2127,6 +2129,9 @@ export const register: Register = on => {
       contextStart = usage.context.tokens ?? null
       // The live figure: what agents added since the last measurement isn't this prompt's.
       if (usage.cost) await update($, costAtom, () => usage.cost?.usd ?? null)
+      // After a /clear or a resume, the cost counts on from here, before this prompt adds to it.
+      const cost = usage.cost?.usd ?? null
+      await update($, historyPendingAtom, p => (p.costMark === null && cost !== null ? { ...p, costMark: cost } : p))
     })
     const costStart = await read($, costAtom)
     await quietly(() => refreshAgents($))
@@ -2539,8 +2544,26 @@ export const register: Register = on => {
       await refreshAll($)
       await syncHistory($)
     })
+    // The process goes on with another conversation: its cost counts from its first reading.
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      await quietly(() => update($, historyPendingAtom, p => ({ ...p, costMark: null })))
+    }
 
     return next(e)
+  })
+
+  // A conversation resumed here: what it cost before is in the history already.
+  on('session.load', async ($, e, next) => {
+    const result = await next(e)
+    if (result.id !== undefined && e.id !== undefined && e.messages === undefined) {
+      await quietly(async () => {
+        await refreshAll($)
+        const cost = await read($, costAtom)
+        await update($, historyPendingAtom, p => ({ ...p, costMark: cost }))
+      })
+    }
+
+    return result
   })
 
   on('config.set', async ($, e, next) => {

@@ -3496,3 +3496,44 @@ test('a report from a resumed session says its earlier prompts are not listed', 
   expect(text).not.toContain('No prompts yet')
   expect(reportText({ ...input, totals: { prompts: 0, input: 0, cached: 0, output: 0 } } as never)).toContain('No prompts yet in this session.')
 })
+
+test("the history counts each dollar of the session's cost once: late readings, /clear and a resume", async ($, on) => {
+  let cost = 5.2
+  const { stored, clock } = engine(on, () => 88_223, () => cost)
+  on('session.end', () => ({ sessionId: 'abc123' }) as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const today = () => {
+    const h = stored.get('history') as StoredHistory | undefined
+    const spent = Object.values(h?.days[localDay(0)] ?? {}).reduce((n, d) => n + d.costUsd, 0)
+
+    return Math.round(spent * 100) / 100
+  }
+  const prompt = async (id: string, to: number) => {
+    await $.turn.start({ text: 'hi', turnId: id })
+    await step($, id, 0)
+    cost = to
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: id, reason: 'answer', usage: STEP_USAGE })
+  }
+
+  await prompt('t1', 5.5)
+  expect(today()).toBe(0.3)
+
+  // A reading from before that reply lands late; the next sync between prompts adds nothing.
+  await $.session.measure({ ...usage(88_223, 5.48), changed: ['context'] } as never)
+  await clock.advance(10 * MINUTE)
+  expect(today()).toBe(0.3)
+  await prompt('t2', 5.6)
+  expect(today()).toBe(0.4)
+
+  // /clear: the new conversation's cost starts from nothing.
+  await $.session.end({ reason: 'clear' } as never)
+  cost = 0
+  await prompt('t3', 0.25)
+  expect(today()).toBe(0.65)
+
+  // A resume: the conversation it returns to cost $12 before, which the history already has.
+  await $.session.end({ reason: 'resume' } as never)
+  cost = 12
+  await prompt('t4', 12.5)
+  expect(today()).toBe(1.15)
+})
