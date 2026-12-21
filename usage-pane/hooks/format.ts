@@ -177,7 +177,8 @@ export function alertMark(tone: 'warning' | 'error' | 'reminder'): string {
 
 /** "claude-opus-5-5" -> "Opus 5.5"; a name in any other form as it is. */
 export function modelLabel(model: string): string {
-  const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?(?:-\d{8})?(\[[^\]]+\])?$/.exec(model)
+  // A minor version is one or two digits: eight are the date ("claude-opus-4-20250514").
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[[^\]]+\])?$/.exec(model)
   const family = m?.[1]
   if (m === null || family === undefined) return model
   const version = m[3] !== undefined ? `${m[2]}.${m[3]}` : m[2]

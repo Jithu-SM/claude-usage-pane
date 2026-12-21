@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.11] - 2026-12-21
+
+### Fixed
+
+- **Older model names were misread.** A dated id with a single version number, such as `claude-opus-4-20250514`, showed as "Opus 4.20250514", and as a separate row from `claude-opus-4`. This affected By model, the History split by model, the recap, the CSV export and reports. It now reads "Opus 4".
+
 ## [1.7.10] - 2026-12-21
 
 ### Fixed
@@ -342,6 +348,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.11]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.7...v1.7.8

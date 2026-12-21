@@ -3,7 +3,7 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
-import { dayKey, snippet } from '../hooks/format'
+import { dayKey, modelLabel, snippet } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
@@ -3561,4 +3561,17 @@ test('a pane drawn after it opened counts as open: the menu offers to close it',
   panes.isPlaced = false
   await clock.advance(6_000)
   expect(await menuRow()).toContain('Open Usage pane')
+})
+
+test('model names, with and without a date or a minor version', () => {
+  expect(modelLabel('claude-opus-5-5')).toBe('Opus 5.5')
+  expect(modelLabel('claude-haiku-4-5-20251001')).toBe('Haiku 4.5')
+  expect(modelLabel('claude-opus-4-1-20250805')).toBe('Opus 4.1')
+  expect(modelLabel('claude-opus-4-20250514')).toBe('Opus 4')
+  expect(modelLabel('claude-sonnet-4-20250514')).toBe('Sonnet 4')
+  expect(modelLabel('claude-sonnet-4')).toBe('Sonnet 4')
+  expect(modelLabel('claude-sonnet-5-5[1m]')).toBe('Sonnet 5.5 [1m]')
+  expect(modelLabel('gpt-oss')).toBe('gpt-oss')
+  // The same model with and without its date is one row.
+  expect(agentModelName({ model: 'claude-sonnet-4-20250514', models: [] } as never)).toBe(agentModelName({ model: 'claude-sonnet-4', models: [] } as never))
 })
