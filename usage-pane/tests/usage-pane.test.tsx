@@ -2,8 +2,8 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
-import { fitLabel, targetOf, toolName } from '../hooks/contents'
-import { compact, dayKey, modelLabel, snippet, usd } from '../hooks/format'
+import { fitLabel, shortPath, targetOf, toolName } from '../hooks/contents'
+import { compact, dayKey, modelLabel, projectName, snippet, usd } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
@@ -3970,4 +3970,20 @@ test('in the desktop app, an @ file is measured again with each prompt sent', as
   await send('look at @src/cart.ts again')
   expect(headsUp()).toHaveLength(1)
   expect(headsUp()[0]).toContain('That prompt added ~57.2k tokens')
+})
+
+test('Windows paths: shortened against the project and the home folder, either slash, any case', () => {
+  const bases = ['C:\\Users\\me\\code\\shop']
+  expect(shortPath('C:\\Users\\me\\code\\shop\\src\\cart.ts', bases)).toBe('src\\cart.ts')
+  expect(shortPath('c:/Users/Me/code/shop/src/cart.ts', bases)).toBe('src/cart.ts')
+  expect(shortPath('C:\\Users\\me\\notes\\todo.md', bases)).toBe('~\\notes\\todo.md')
+  expect(shortPath('C:\\Users\\me\\code\\shopping\\a.ts', bases)).toBe('~\\code\\shopping\\a.ts')
+  expect(shortPath('D:\\data\\x.csv', bases)).toBe('D:\\data\\x.csv')
+  expect(targetOf('Grep', { pattern: 'TODO', path: 'C:\\Users\\me\\code\\shop\\src' }, bases).label).toBe('TODO in src')
+  // A project's name is its last folder, on Windows too.
+  expect(projectName('C:\\Users\\me\\code\\shop')).toBe('shop')
+  expect(projectName('C:\\Users\\me\\code\\shop', ['D:\\work\\shop'])).toBe('code/shop')
+  // Mac and Linux paths are unchanged.
+  expect(shortPath('/Users/me/code/shop/src/a.ts', ['/Users/me/code/shop'])).toBe('src/a.ts')
+  expect(shortPath('/home/me/x.md', [])).toBe('~/x.md')
 })

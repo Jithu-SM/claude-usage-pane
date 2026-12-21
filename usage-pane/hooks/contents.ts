@@ -20,6 +20,14 @@ const LABEL_MAX = 160
 /** /context rows that aren't content: room left and the compaction reserve. */
 const NOT_CONTENT = new Set(['free_space', 'autocompact_buffer', 'compact_buffer'])
 const HOME = /^\/(?:Users|home)\/[^/]+(?=\/|$)/
+/** A Windows home folder, either slash: C:\Users\me. */
+const WINDOWS_HOME = /^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i
+
+/** A Windows path, by its drive or a network share's double backslash. */
+function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+}
+
 /** An MCP server known only by an id. */
 const ID_LIKE = /^[0-9a-f]{8}-[0-9a-f-]{12,}$/i
 /** Where a call's input names what it works on, most telling first. */
@@ -43,10 +51,21 @@ export function oneLine(text: string): string {
 /** A path inside one of `bases`, relative to it; any other with the home folder as ~. */
 export function shortPath(path: string, bases: readonly string[]): string {
   for (const base of bases) {
-    if (base !== '' && path.startsWith(`${base}/`)) return path.slice(base.length + 1)
+    if (base === '') continue
+    if (isWindowsPath(base)) {
+      // Windows takes either slash, and any case.
+      const root = base.replace(/[\\/]+$/, '')
+      const same = (a: string) => a.replace(/\\/g, '/').toLowerCase()
+      const next = path.charAt(root.length)
+      if ((next === '\\' || next === '/') && same(path.slice(0, root.length)) === same(root)) {
+        return path.slice(root.length + 1)
+      }
+    } else if (path.startsWith(`${base}/`)) {
+      return path.slice(base.length + 1)
+    }
   }
 
-  return path.replace(HOME, '~')
+  return isWindowsPath(path) ? path.replace(WINDOWS_HOME, '~') : path.replace(HOME, '~')
 }
 
 function shortUrl(url: string): string {

@@ -157,7 +157,7 @@ export function projectOf(root: string): string {
 
 /** A project folder's last part, or its last two where another project shares the name. */
 export function projectName(project: string, others: readonly string[] = []): string {
-  const lastOf = (path: string) => path.split('/').filter(p => p !== '')
+  const lastOf = (path: string) => path.split(/[\\/]/).filter(p => p !== '')
   const parts = lastOf(project)
   const name = parts.at(-1) ?? 'Unknown'
   const isShared = others.some(o => o !== project && lastOf(o).at(-1) === name)

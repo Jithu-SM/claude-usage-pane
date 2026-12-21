@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.30] - 2026-12-21
+
+### Fixed
+
+- **Windows paths weren't shortened.** On Windows, the Context tab, Whole session and reports showed every file with its full path, such as `C:\Users\me\code\shop\src\cart.ts`, and never shortened the home folder to `~`. The History tab and budgets named a project by its whole path, not its folder. Paths now shorten against the project and home folder with either slash and in any case, and a project's name is its last folder.
+
 ## [1.7.29] - 2026-12-21
 
 ### Fixed
@@ -456,6 +462,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.30]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.29...v1.7.30
 [1.7.29]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.28...v1.7.29
 [1.7.28]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.27...v1.7.28
 [1.7.27]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.26...v1.7.27
