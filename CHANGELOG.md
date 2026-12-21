@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.35] - 2026-12-21
+
+### Fixed
+
+- **The usage-band import could run twice at once.** Bringing over what the mod saved as usage-band checked a mark, then added the old history to the new. Two sessions starting together could both find the mark unset and both add it, doubling those days. This couldn't happen with today's marks; it only mattered if the import ever ran again. A session now claims the import before running it. A claim that never finishes is taken back, or expires after ten minutes, so a later start looks again.
+
 ## [1.7.34] - 2026-12-21
 
 ### Fixed
@@ -486,6 +492,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.35]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.34...v1.7.35
 [1.7.34]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.33...v1.7.34
 [1.7.33]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.32...v1.7.33
 [1.7.32]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.31...v1.7.32

@@ -561,10 +561,32 @@ async function modelsNow($: EngineInterface) {
  * tries again at the next start.
  */
 async function carryOver($: EngineInterface): Promise<void> {
-  if (!shouldCarryOver(await $.store.get(CARRIED_MARK))) return
+  const held = await $.store.get(CARRIED_MARK, { isVersioned: true })
+  if (!shouldCarryOver(held.value)) return
+  // Claimed first, so two sessions starting together don't both add the old history.
+  const now = await $.clock.now()
+  const was = typeof held.value === 'object' && held.value !== null ? (held.value as Record<string, unknown>) : {}
+  if (typeof was.claimedAt === 'number' && now - was.claimedAt < CARRY_CLAIM_MS) return
+  if (!(await $.store.set(CARRIED_MARK, { ...was, claimedAt: now }, { ifVersion: held.version })).isSet) return
+  // Should it not finish, the claim is taken back and the next start looks again.
+  const release = () =>
+    (held.value === undefined ? $.store.delete(CARRIED_MARK) : $.store.set(CARRIED_MARK, was)).catch(() => undefined)
+  try {
+    if (!(await carryOverFiles($))) await release()
+  } catch (error) {
+    await release()
+    throw error
+  }
+}
+
+/** How long a session's claim on the carry-over holds, should it stop partway. */
+const CARRY_CLAIM_MS = 10 * 60_000
+
+/** Brings the old files over and marks it done; false when it couldn't look yet. */
+async function carryOverFiles($: EngineInterface): Promise<boolean> {
   const info = await orNull(() => $.session.info())
   const config = configDirOf(info?.transcriptPath || null)
-  if (config === null) return
+  if (config === null) return false
   const folder = `${config.path}${config.sep}plugins${config.sep}store`
   let file: string | null = null
   if (await $.fs.exists(folder)) {
@@ -596,6 +618,8 @@ async function carryOver($: EngineInterface): Promise<void> {
   }
   await $.store.set(CARRIED_MARK, { from: file, at: await $.clock.now(), version: CARRY_VERSION })
   if (carried.length > 0) $.ui.toast(`Brought over your usage history and settings from ${OLD_NAME}`)
+
+  return true
 }
 
 /**

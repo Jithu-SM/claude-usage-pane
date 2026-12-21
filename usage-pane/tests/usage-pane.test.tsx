@@ -4079,3 +4079,25 @@ test('an end-of-reply event without its task or wake-up lists leaves what is tra
   expect(text).not.toContain('1 running')
   expect(text).toContain('Check the CI run')
 })
+
+test('two sessions starting together bring the usage-band history over once', async ($, on) => {
+  const { stored, toasts, disk, clock } = engine(on, () => 88_223)
+  const folder = '/Users/me/.claude/plugins/store'
+  const day = { input: 50_000, cached: 900_000, output: 20_000, costUsd: 2.5, prompts: 4 }
+  disk.set(`${folder}/usage-band_inline-0123abcd.json`, JSON.stringify({ history: { days: { [localDay(1)]: { '/Users/me/code/garden': day } } } }))
+  disk.set(`${folder}/usage-pane_inline-4567cdef.json`, '{}')
+  // Another session claimed it a moment ago and is bringing it over now.
+  stored.set('carriedOver', { claimedAt: clock.now() - 1_000 })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect(stored.get('history')).toBeUndefined()
+  expect(toasts).not.toContain('Brought over your usage history and settings from usage-band')
+
+  // A claim that never finished: after ten minutes this session takes it over, once.
+  stored.set('carriedOver', { claimedAt: clock.now() - 11 * 60_000 })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const saved = stored.get('history') as { days: Record<string, Record<string, { costUsd: number }>> }
+  expect(saved.days[localDay(1)]?.['/Users/me/code/garden']?.costUsd).toBe(2.5)
+  expect((stored.get('carriedOver') as { version?: number }).version).toBe(2)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect((stored.get('history') as typeof saved).days[localDay(1)]?.['/Users/me/code/garden']?.costUsd).toBe(2.5)
+})
