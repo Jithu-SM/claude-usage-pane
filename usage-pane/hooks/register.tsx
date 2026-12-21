@@ -2212,7 +2212,7 @@ export const register: Register = on => {
       const usage = response.usage
       await update($, currentAtom, p =>
         p !== null && p.turnId === e.turnId
-          ? addUsage({ ...p, requests: p.requests + 1 }, usage)
+          ? addUsage({ ...p, requests: (p.requests ?? 0) + 1 }, usage)
           : p,
       )
     } else if (e.agentId !== undefined && response.usage) {
@@ -2244,8 +2244,8 @@ export const register: Register = on => {
     let finished: PromptUsage | null =
       running !== null && running.turnId === e.turnId ? running : null
     if (finished === null && e.usage) {
-      // Loaded mid-prompt: only the turn's own sum is known.
-      finished = addUsage(emptyPrompt(e.turnId, now - e.durationMs, null), e.usage)
+      // Loaded mid-prompt: only the turn's own sum is known, not how many requests made it.
+      finished = { ...addUsage(emptyPrompt(e.turnId, now - e.durationMs, null), e.usage), requests: null }
     }
 
     if (finished !== null) {
@@ -2295,7 +2295,7 @@ export const register: Register = on => {
       }), { lasts: 'transcript' })
 
       // A line under the reply in the transcript, for prompts that reached the model.
-      if (done.requests > 0 || inputOf(done) > 0) {
+      if ((done.requests ?? 0) > 0 || inputOf(done) > 0) {
         const id = rowIdOf(done.turnId)
         const window = (await read($, fillAtom))?.window ?? null
         await update($, rowsAtom, rows =>
@@ -2671,8 +2671,12 @@ export const register: Register = on => {
           ) : null}
           {sep}
           {figure(compact(p.output), 'out', 'claude')}
-          {sep}
-          {figure(String(p.requests), p.requests === 1 ? 'request' : 'requests')}
+          {p.requests !== null ? (
+            <Text>
+              {sep}
+              {figure(String(p.requests), p.requests === 1 ? 'request' : 'requests')}
+            </Text>
+          ) : null}
           {p.contextEnd !== null ? (
             <Text>
               {sep}
@@ -2867,7 +2871,7 @@ export const register: Register = on => {
         <Box flexDirection="column">
           <Text tabular>
             <Text dimColor>Context </Text>
-            <Text bold color={accent}>{`${percent}%`}</Text>
+            <Text bold color={accent}>{fill?.tokens == null ? '—' : `${percent}%`}</Text>
           </Text>
           {current !== null ? (
             <Text tabular dimColor>
@@ -3834,7 +3838,7 @@ export const register: Register = on => {
             </Text>
             <Text size="footnote" tabular dimColor wrap="wrap">
               {[
-                `${prompt.requests} ${prompt.requests === 1 ? 'request' : 'requests'}`,
+                prompt.requests !== null ? `${prompt.requests} ${prompt.requests === 1 ? 'request' : 'requests'}` : null,
                 contextDelta !== null ? `context ${contextDelta >= 0 ? '+' : ''}${compact(contextDelta)}` : null,
                 prompt.costUsd !== null ? promptCost(prompt.costUsd) : null,
               ]

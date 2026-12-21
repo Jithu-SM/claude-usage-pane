@@ -39,8 +39,8 @@ export type PromptUsage = {
   startedAt: number
   /** null while the prompt is still running. */
   endedAt: number | null
-  /** Model requests the prompt made so far. */
-  requests: number
+  /** Model requests the prompt made so far; null for one rebuilt after a reload, which only its sum shows. */
+  requests: number | null
   /** Uncached input tokens. */
   input: number
   /** Input tokens written to the prompt cache. */

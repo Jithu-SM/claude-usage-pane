@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.19] - 2026-12-21
+
+### Fixed
+
+- **"0 requests" after a reload, and "Context 0%" before a figure.** A prompt that was running when the mod reloaded is rebuilt from the turn's total at its end. It said "0 requests", although its requests weren't counted. It now leaves the count out, in the pane and in reports. The minimized widget said "Context 0%" before the first reply measured the context, where the pane says "—". It now says "—" too.
+
 ## [1.7.18] - 2026-12-21
 
 ### Fixed
@@ -390,6 +396,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.19]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.18...v1.7.19
 [1.7.18]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.17...v1.7.18
 [1.7.17]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.15...v1.7.16

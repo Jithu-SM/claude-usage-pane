@@ -97,7 +97,7 @@ export function promptModels(p: PromptUsage): Record<string, ModelTokens> {
   if (p.model === null) return {}
 
   return {
-    [p.model]: { input: p.input, cacheWrite: p.cacheWrite, cached: p.cached, output: p.output, requests: p.requests },
+    [p.model]: { input: p.input, cacheWrite: p.cacheWrite, cached: p.cached, output: p.output, requests: p.requests ?? 0 },
   }
 }
 

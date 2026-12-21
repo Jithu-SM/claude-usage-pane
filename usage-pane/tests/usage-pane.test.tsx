@@ -3780,3 +3780,27 @@ test('the Context tab gives where auto-compact falls in the window its rows coun
   expect(rows).toContain('280k free · compacts at 92%')
   await ui.unmount()
 })
+
+test('a prompt rebuilt after a reload leaves out the requests it can not know; the widget waits for a figure', async ($, on) => {
+  let tokens: number | null = null
+  engine(on, () => tokens as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const mount = (placement: 'dock' | 'widget') =>
+    $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps(placement) } as never)
+
+  // Before the first reply there's no context figure: "—", as the pane's heading says.
+  let ui = await mount('widget')
+  expect(JSON.stringify(await ui.drawn())).toContain('—')
+  expect(JSON.stringify(await ui.drawn())).not.toContain('Context 0%')
+  await ui.unmount()
+
+  // The module loaded mid-prompt: the turn's end is all it saw.
+  tokens = 88_223
+  await $.turn.complete({ answer: 'done', durationMs: 4000, isAborted: false, turnId: 'mid', reason: 'answer', usage: STEP_USAGE })
+  ui = await mount('dock')
+  const prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
+  expect(prompt).toContain('out')
+  expect(prompt).not.toContain('0 requests')
+  expect(prompt).not.toContain('request')
+  await ui.unmount()
+})

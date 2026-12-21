@@ -185,7 +185,7 @@ function promptCells(p: PromptUsage, index: number, now: number): string[] {
     compact(input),
     input > 0 ? `${Math.round((p.cached / input) * 100)}%` : '—',
     compact(p.output),
-    String(p.requests),
+    p.requests !== null ? String(p.requests) : '—',
     context,
     p.endedAt !== null ? duration(p.endedAt - p.startedAt) : 'running',
     p.costUsd !== null ? promptCost(p.costUsd) : '—',
