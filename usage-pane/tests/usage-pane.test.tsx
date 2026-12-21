@@ -3607,3 +3607,33 @@ test('the cache reads cold once its expiry passes with no reply since', async ($
   expect(text).toContain('Cache cold')
   expect(text).not.toContain('Cache warm')
 })
+
+test('in screen reader mode, background tasks and wake-ups say their status in words', async ($, on) => {
+  const { reader } = engine(on, () => 88_223)
+  reader.isOn = true
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const call = (tool: string, input: object) => $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
+  await call('Bash', { command: 'npm test', description: 'Run tests', run_in_background: true })
+  await call('ScheduleWakeup', { delaySeconds: 240, reason: 'Check the CI run' })
+  const section = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'background' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  let text = await section()
+  expect(text).toContain('running: Shell Run tests')
+  expect(text).toContain('scheduled: in 4m')
+  expect(text).not.toContain('▸')
+  expect(text).not.toContain('◷')
+
+  await $.prompt.submit({
+    text: '<task-notification>\n<task-id>b2</task-id>\n<status>completed</status>\n<summary>Background command "npm test" completed</summary>\n</task-notification>',
+    wait: false,
+    origin: { kind: 'task-notification' },
+  } as never)
+  text = await section()
+  expect(text).toContain('completed: Shell Run tests')
+  expect(text).not.toContain('✓')
+})

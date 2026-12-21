@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.14] - 2026-12-21
+
+### Fixed
+
+- **Screen readers heard symbols for background tasks.** In screen reader mode, agents spelled out their status, but shells, monitors and workflows still read "▸" or "✓", wake-ups read "◷", and a finished task had no status word at all. Each now starts with its status in words, for example "completed: Shell Run tests" or "scheduled: in 4m".
+
 ## [1.7.13] - 2026-12-21
 
 ### Fixed
@@ -360,6 +366,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.14]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.13...v1.7.14
 [1.7.13]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.12...v1.7.13
 [1.7.12]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.10...v1.7.11

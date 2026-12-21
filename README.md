@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.13. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.14. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -210,7 +210,7 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 ### Accessibility
 
 - **Keyboard:** every control can be reached with Tab, and **1** to **4** switch tabs.
-- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses are spelled out, for example "running: Explore the codebase", repeat calls are counted as "3 times" rather than "×3", and the current tab is announced as selected.
+- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses of agents, tasks and wake-ups are spelled out, for example "running: Explore the codebase" or "completed: Shell Run tests", repeat calls are counted as "3 times" rather than "×3", and the current tab is announced as selected.
 - **Not colour alone:** warnings carry a ⚠ mark as well as their amber or red colour.
 
 The minimized pane shows the context %, anything running in the background, and each plan limit with the time left when it would run out.

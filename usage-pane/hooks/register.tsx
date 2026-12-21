@@ -2999,9 +2999,9 @@ export const register: Register = on => {
                     ? duration(t.endedAt - t.startedAt)
                     : ''
             const what = t.name ?? (t.description !== '' ? t.description : (t.command ?? t.id))
-            const state = live
-              ? ['running', took]
-              : [t.status === 'completed' ? '' : t.status, took]
+            // A screen reader hears the status as a word before the task, as an agent's is.
+            const word = live ? 'running' : t.status
+            const state = isScreenReader ? [took] : live ? ['running', took] : [t.status === 'completed' ? '' : t.status, took]
 
             const used = taskUsage(t)
 
@@ -3009,7 +3009,9 @@ export const register: Register = on => {
               <Box key={`task-${t.id}`} flexDirection="column">
                 <Box flexDirection="row" justifyContent="space-between" gap={1}>
                   <Text wrap="truncate-end">
-                    <Text color={status.color} dimColor={status.color === undefined}>{`${status.mark} `}</Text>
+                    <Text color={status.color} dimColor={status.color === undefined}>
+                      {isScreenReader ? `${word}: ` : `${status.mark} `}
+                    </Text>
                     <Text dimColor>{`${TASK_LABELS[t.type] ?? t.type} `}</Text>
                     <Text dimColor={!live}>{what}</Text>
                   </Text>
@@ -3027,7 +3029,7 @@ export const register: Register = on => {
           })}
           {background.wakeups.map(w => (
             <Text key={`wake-${w.id}`} wrap="truncate-end">
-              <Text color="suggestion">{'◷ '}</Text>
+              <Text color="suggestion">{isScreenReader ? 'scheduled: ' : '◷ '}</Text>
               <Text dimColor>{`${wakeupWhen(w, now)} · `}</Text>
               <Text>{firstLine(w.prompt) || 'wake-up'}</Text>
             </Text>
