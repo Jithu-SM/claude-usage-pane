@@ -2605,7 +2605,8 @@ export const register: Register = on => {
   // it from what the engine lets mods read.
   on('tool.call', async ($, e, next) => {
     const result = await next(e)
-    await quietly(() => countToolCall($, e, result))
+    // A mod's own call (this one's "Ask first" question, or another mod's) isn't in the conversation.
+    if (next.origin.plugin === 'engine') await quietly(() => countToolCall($, e, result))
 
     return result
   })

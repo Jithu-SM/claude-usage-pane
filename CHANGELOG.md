@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.28] - 2026-12-21
+
+### Fixed
+
+- **Whole session counted calls that weren't in the conversation.** The big-prompt "Ask first" question, and tool calls other mods make, were counted as tool use in the conversation, although none of them is in the context. Whole session, its report section and the session's tool totals now count only the model's own calls.
+
 ## [1.7.27] - 2026-12-21
 
 ### Fixed
@@ -444,6 +450,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.28]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.27...v1.7.28
 [1.7.27]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.26...v1.7.27
 [1.7.26]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.25...v1.7.26
 [1.7.25]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.24...v1.7.25

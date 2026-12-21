@@ -3031,6 +3031,13 @@ test("Ask first: Send lets a big prompt through; Don't send keeps it out and cop
   // A small prompt isn't asked about.
   expect((await send('fix the cart')).text).toBe('fix the cart')
   expect(asked).toHaveLength(3)
+
+  // The question is the mod's own call, not one in the conversation: Whole session leaves it out.
+  const ui = await sessionView($)
+  const whole = (await ui.find({ key: 'session-tools' }))?.text ?? ''
+  expect(whole).toContain('5 calls · since')
+  expect(whole).not.toContain('AskUserQuestion')
+  await ui.unmount()
 })
 
 test('big prompt settings are saved, and Off turns the row, the heads-up and the question off', async ($, on) => {
