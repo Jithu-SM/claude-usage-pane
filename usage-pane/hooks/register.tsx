@@ -3198,7 +3198,8 @@ export const register: Register = on => {
       }
       const groups = historySplit === 'model' ? modelGroups() : projectGroups()
       const max = Math.max(0, ...dayRows.map(d => measure(d.total)))
-      const valueWidth = 6
+      // As wide as the widest day's figure ("~$12.34" is 7), so the bars start in one column.
+      const valueWidth = Math.max(6, ...dayRows.map(d => (isEmptyDay(d.total) ? 1 : figure(d.total).length)))
       const barWidth = Math.max(6, cells - 6 - valueWidth - 2)
 
       return (

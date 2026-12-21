@@ -3672,3 +3672,23 @@ test('a /loop wake-up keeps its time and reason when the end-of-reply list names
   expect(text).not.toContain('Check the CI run')
   expect(text).toContain('Morning standup notes')
 })
+
+test('history: the bars start in one column when a day costs $10 or more', async ($, on) => {
+  const { stored } = engine(on, () => 88_223)
+  stored.set('history', {
+    days: {
+      [localDay(1)]: { '/Users/me/code/garden': { input: 1_000, cached: 90_000, output: 9_000, costUsd: 12.34, prompts: 3 } },
+      [localDay(2)]: { '/Users/me/code/garden': { input: 1_000, cached: 40_000, output: 4_000, costUsd: 0.4, prompts: 1 } },
+    },
+  })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'terminal', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-history' })
+  await ui.select({ key: 'history-metric', value: 'cost' } as never)
+  // Each figure is padded to the widest one, "~$12.34", so every bar starts in the same column.
+  const days = (await ui.find({ key: 'days' }))?.text ?? ''
+  expect(days).toMatch(/[A-Z][a-z]{2} [ \d]\d ~\$0\.40█/)
+  expect(days).toMatch(/[A-Z][a-z]{2} [ \d]\d~\$12\.34█/)
+  expect(days).toContain('Today       —')
+  await ui.unmount()
+})

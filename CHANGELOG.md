@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.16] - 2026-12-21
+
+### Fixed
+
+- **History bars out of line.** With the History tab on cost, a day of $10 or more ("~$12.34") was wider than its column. That day's bar started one cell further right and ran one cell past the pane's edge. The column now fits the widest figure.
+
 ## [1.7.15] - 2026-12-21
 
 ### Fixed
@@ -372,6 +378,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.16]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.15...v1.7.16
 [1.7.15]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.14...v1.7.15
 [1.7.14]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.13...v1.7.14
 [1.7.13]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.12...v1.7.13
