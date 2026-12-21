@@ -1946,6 +1946,13 @@ export const register: Register = on => {
       void (async () => {
         const now = await $.clock.now()
         await update($, tickAtom, () => now)
+        // The pane can be drawn after it was opened (a surface attaches, the terminal widens),
+        // or hidden: whether it's on screen decides what's kept fresh for it.
+        await quietly(async () => {
+          const pane = (await $.ui.panes()).find(p => p.id === PANE)
+          const isOpen = pane?.isPlaced === true && pane.isShown
+          if (isOpen !== (await read($, paneOpenAtom))) await update($, paneOpenAtom, () => isOpen)
+        })
         const agents = await read($, agentsAtom)
         if (agents.some(a => !isFinished(a))) await refreshAgents($)
         const background = await read($, backgroundAtom)

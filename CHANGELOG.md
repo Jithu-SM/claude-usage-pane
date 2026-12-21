@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.10] - 2026-12-21
+
+### Fixed
+
+- **The pane could think it was closed while on screen.** When the pane was drawn after it opened, because the desktop app attached after the session started or a narrow terminal was widened, its "open" flag stayed off. The Context tab then stopped refreshing, the History tab stopped reading other sessions' usage, and the chip and right-click menu showed it closed: "Open Usage pane" closed it. The flag now follows whether the pane is on screen, checked every 5 seconds.
+
 ## [1.7.9] - 2026-12-21
 
 ### Fixed
@@ -336,6 +342,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.10]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.6...v1.7.7

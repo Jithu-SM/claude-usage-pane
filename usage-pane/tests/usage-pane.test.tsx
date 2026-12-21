@@ -181,7 +181,8 @@ function engine(
   start: number = Date.now(),
 ): {
   sets: [string, unknown][]
-  panes: { opens: number; closes: number; isOpen: boolean }
+  /** `isPlaced`: whether a surface draws the pane once it's open (false: it waits undrawn). */
+  panes: { opens: number; closes: number; isOpen: boolean; isPlaced: boolean }
   places: string[]
   agents: AgentInfo[]
   toasts: string[]
@@ -218,7 +219,7 @@ function engine(
   model: { value: string }
 } {
   const sets: [string, unknown][] = []
-  const panes = { opens: 0, closes: 0, isOpen: false }
+  const panes = { opens: 0, closes: 0, isOpen: false, isPlaced: true }
   const places: string[] = []
   const agents: AgentInfo[] = []
   const toasts: string[] = []
@@ -370,7 +371,7 @@ function engine(
     panes.opens += 1
     panes.isOpen = true
 
-    return { value: { isPlaced: true } } as never
+    return { value: { isPlaced: panes.isPlaced } } as never
   })
   on('ui.close', (_, e) => {
     panes.closes += 1
@@ -385,7 +386,7 @@ function engine(
   })
   on('ui.panes', () => ({
     value: panes.isOpen
-      ? [{ id: 'usage', title: 'Usage', isShown: true, isFocused: false, isPlaced: true }]
+      ? [{ id: 'usage', title: 'Usage', isShown: panes.isPlaced, isFocused: false, isPlaced: panes.isPlaced }]
       : [],
   }) as never)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -3536,4 +3537,28 @@ test("the history counts each dollar of the session's cost once: late readings, 
   cost = 12
   await prompt('t4', 12.5)
   expect(today()).toBe(1.15)
+})
+
+test('a pane drawn after it opened counts as open: the menu offers to close it', async ($, on) => {
+  const { panes, clock } = engine(on, () => 88_223)
+  // The desktop app attaches after the session starts: the pane waits undrawn at first.
+  panes.isPlaced = false
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const menuRow = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'ContextMenu', props: {} } as never)
+    const text = (await ui.find({ key: 'usage-pane' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  expect(await menuRow()).toContain('Open Usage pane')
+
+  panes.isPlaced = true
+  await clock.advance(6_000)
+  expect(await menuRow()).toContain('Close Usage pane')
+
+  // Hidden behind another tab, it's no longer on screen.
+  panes.isPlaced = false
+  await clock.advance(6_000)
+  expect(await menuRow()).toContain('Open Usage pane')
 })
