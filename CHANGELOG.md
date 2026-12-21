@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.29] - 2026-12-21
+
+### Fixed
+
+- **A grown `@` file wasn't measured again in the desktop app.** The big-prompt check remembers the size of each file a prompt names after an `@`. In the terminal, that memory clears when the prompt box empties. The desktop app's box is its own, so there the sizes stayed until the mod reloaded. A file that had grown since was still measured at its old size. The sizes now clear each time a prompt is sent.
+
 ## [1.7.28] - 2026-12-21
 
 ### Fixed
@@ -450,6 +456,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.29]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.28...v1.7.29
 [1.7.28]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.27...v1.7.28
 [1.7.27]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.26...v1.7.27
 [1.7.26]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.25...v1.7.26

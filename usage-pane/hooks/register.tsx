@@ -1149,6 +1149,8 @@ async function bigPromptAtSubmit(
   } catch {
     b = null
   }
+  // Sent: the next prompt measures its files again, as they are then.
+  mentionSizes.clear()
   await quietly(() => update($, draftAtom, () => null))
   if (b === null) return next(e)
   const surfaces = (await orNull(() => $.session.surfaces())) ?? []

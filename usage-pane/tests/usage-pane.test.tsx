@@ -219,6 +219,8 @@ function engine(
   model: { value: string }
   /** The model's context window; the compaction window stays 400k. */
   window: { value: number }
+  /** The size on disk of every file `fs.stat` is asked about. */
+  fileSize: { value: number }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false, isPlaced: true }
@@ -249,6 +251,7 @@ function engine(
   const failing = new Set<string>()
   const model = { value: 'claude-opus-5-5' }
   const window = { value: 400_000 }
+  const fileSize = { value: 12_400 }
   const failed = (tool: string) => ({ result: `${tool} failed: invalid input`, text: `${tool} failed: invalid input`, isError: true })
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: start })
@@ -342,7 +345,7 @@ function engine(
       backgroundOutputPath: '/tmp/b2.output',
     },
   }) as never)
-  on('fs.stat', () => ({ value: { kind: 'file', size: 12_400, mtimeMs: 0, isLink: false } }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: fileSize.value, mtimeMs: 0, isLink: false } }) as never)
   on('tool.call', { tool: 'Workflow' }, () => ({
     result: { status: 'async_launched', taskId: 'w1', workflowName: 'review-changes' },
   }) as never)
@@ -433,6 +436,7 @@ function engine(
     failing,
     model,
     window,
+    fileSize,
   }
 }
 
@@ -3950,4 +3954,20 @@ test("a prompt's cost leaves out what agents from earlier prompts spent meanwhil
   expect(prompt).toContain('~$0.70')
   expect(prompt).not.toContain('~$1.20')
   await ui.unmount()
+})
+
+test('in the desktop app, an @ file is measured again with each prompt sent', async ($, on) => {
+  const { toasts, fileSize } = engine(on, () => 290_000)
+  promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const send = (text: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'sdk' } } as never)
+  const headsUp = () => toasts.filter(t => t.includes('prompt added'))
+
+  await send('look at @src/cart.ts')
+  expect(headsUp()).toEqual([])
+  // The file grew to 200 kB since: past the 10% heads-up.
+  fileSize.value = 200_000
+  await send('look at @src/cart.ts again')
+  expect(headsUp()).toHaveLength(1)
+  expect(headsUp()[0]).toContain('That prompt added ~57.2k tokens')
 })
