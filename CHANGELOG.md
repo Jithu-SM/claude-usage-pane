@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.37] - 2026-12-21
+
+### Fixed
+
+- **Sessions replaced each other's cache reminders.** In the desktop app, every session booked its cache reminder under the same name. A second session's reminder replaced the first's, and a reply in one session took back the other's, so one session's cache could expire unannounced. Each session's reminder now has its own name, as its cache is its own.
+
 ## [1.7.36] - 2026-12-21
 
 ### Fixed
@@ -498,6 +504,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.37]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.36...v1.7.37
 [1.7.36]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.35...v1.7.36
 [1.7.35]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.34...v1.7.35
 [1.7.34]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.33...v1.7.34

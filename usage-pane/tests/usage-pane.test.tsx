@@ -4105,3 +4105,16 @@ test('two sessions starting together bring the usage-band history over once', as
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
   expect((stored.get('history') as typeof saved).days[localDay(1)]?.['/Users/me/code/garden']?.costUsd).toBe(2.5)
 })
+
+test("each session's cache reminder has its own key, so sessions don't replace or cancel each other's", async ($, on) => {
+  const { clock, booked, cancelled } = engine(on, () => 88_223)
+  on('session.id', () => ({ value: 'sess-a1' }) as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  booked.length = 0
+  const expiresAt = clock.now() + 5 * 60_000
+  await $.session.measure(measuredWith(88_223, 10, clock.now() + 5 * 3_600_000, { ttl: '5m', expiresAt }))
+  expect(booked.filter(b => b.key?.startsWith('cache-expiry')).map(b => b.key)).toEqual(['cache-expiry-sess-a1'])
+  await $.turn.start({ text: 'go on', turnId: 't1' })
+  expect(cancelled).toContain('cache-expiry-sess-a1')
+  expect(cancelled).not.toContain('cache-expiry')
+})

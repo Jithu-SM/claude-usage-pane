@@ -1758,6 +1758,7 @@ const NOTIFY_TITLE = 'Claude usage'
 const MINUTE_MS = 60_000
 /** Below this many tokens in the context, the cache isn't worth a reminder. */
 const CACHE_REMIND_MIN_TOKENS = 20_000
+/** Each session's cache is its own: so is its reminder's key, so one session's doesn't replace another's. */
 const CACHE_NOTICE_KEY = 'cache-expiry'
 /** The furthest ahead an app takes a booked notification: 7 days, less a margin. */
 const BOOK_AHEAD_MS = 7 * 24 * 60 * MINUTE_MS - MINUTE_MS
@@ -1768,7 +1769,7 @@ type ClockTimer = ReturnType<EngineInterface['clock']['after']>
 /** Each limit's reminder as booked: what for, whether the app holds a notification, and the timer. */
 const limitReminders = new Map<string, { booked: string; isBooked: boolean; timer: ClockTimer }>()
 /** The cache reminder as booked, for which expiry and how. */
-let cacheReminder: { booked: string; isBooked: boolean; timer: ClockTimer } | null = null
+let cacheReminder: { booked: string; isBooked: boolean; timer: ClockTimer; key: string } | null = null
 
 /**
  * Whether notifications can be booked ahead: an app draws the session. A terminal raises a
@@ -1941,7 +1942,7 @@ async function cancelCacheReminder($: EngineInterface): Promise<void> {
   cacheReminder = null
   if (was === null) return
   was.timer.cancel()
-  if (was.isBooked) await $.ui.cancelNotify(CACHE_NOTICE_KEY).catch(() => undefined)
+  if (was.isBooked) await $.ui.cancelNotify(was.key).catch(() => undefined)
 }
 
 /**
@@ -1971,13 +1972,15 @@ async function armCacheReminder($: EngineInterface): Promise<void> {
   await cancelCacheReminder($)
 
   const text = `The prompt cache expires in ${lead === MINUTE_MS ? '1 minute' : '5 minutes'}. Reply before then to keep ${compact(tokens)} tokens cached.`
+  const session = await orNull(() => $.session.id())
+  const key = session !== null && session !== '' ? `${CACHE_NOTICE_KEY}-${session}` : CACHE_NOTICE_KEY
   // "When I've left": an app that takes it drops it if you're back in the session before it's due.
   const isBooked =
-    tryBook && (await bookNotify($, text, { key: CACHE_NOTICE_KEY, at: dueAt, untilBack: mode === 'away' }))
+    tryBook && (await bookNotify($, text, { key, at: dueAt, untilBack: mode === 'away' }))
   const timer = $.clock.after(dueAt - now, () => {
     void quietly(() => cacheIsDue($, booked, text))
   })
-  cacheReminder = { booked, isBooked, timer }
+  cacheReminder = { booked, isBooked, timer, key }
 }
 
 /** The cache reminder is due: said here when it's set to Always, sent where no notification was booked. */
