@@ -317,6 +317,46 @@ async function togglePane($: EngineInterface): Promise<void> {
 async function showTab($: EngineInterface, tab: PaneTab): Promise<void> {
   await update($, paneTabAtom, () => tab)
   if (tab === 'context') await quietly(() => refreshContents($))
+  if (tab === 'settings') await quietly(() => loadSettings($))
+}
+
+/**
+ * Saves a change to settings kept for every session, applied to what's stored now so a change
+ * another session saved meanwhile stays. Resolves what was saved; null when the store couldn't
+ * take it, and the change holds for this session alone.
+ */
+async function storeSetting<T>(
+  $: EngineInterface,
+  key: string,
+  parse: (value: unknown) => T,
+  change: (value: T) => T,
+): Promise<T | null> {
+  try {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const held = await $.store.get(key, { isVersioned: true })
+      const next = change(parse(held.value))
+      if ((await $.store.set(key, next, { ifVersion: held.version })).isSet) return next
+    }
+  } catch {
+    // The store can't be reached.
+  }
+
+  return null
+}
+
+/** Takes up settings another session saved: alerts, display and budgets. */
+async function loadSettings($: EngineInterface): Promise<void> {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  const alerts = alertSettingsOf(await $.store.get('alerts'))
+  if (!same(alerts, await read($, alertSettingsAtom))) {
+    await update($, alertSettingsAtom, () => alerts)
+    await quietly(() => armLimitReminders($))
+    await quietly(() => armCacheReminder($))
+  }
+  const display = displaySettingsOf(await $.store.get('display'))
+  if (!same(display, await read($, displayAtom))) await update($, displayAtom, () => display)
+  const budgets = budgetsOf(await $.store.get('budgets'))
+  if (!same(budgets, await read($, budgetsAtom))) await update($, budgetsAtom, () => budgets)
 }
 
 async function orNull<T>(work: () => Promise<T>): Promise<T | null> {
@@ -1221,7 +1261,9 @@ async function checkPromptCost($: EngineInterface, done: PromptUsage): Promise<v
 
 /** Saves a change to the alert settings, re-arming the alerts whose threshold moved. */
 async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): Promise<void> {
-  const settings = { ...(await read($, alertSettingsAtom)), ...change }
+  const merge = (s: AlertSettings): AlertSettings => ({ ...s, ...change })
+  const saved = await storeSetting($, 'alerts', alertSettingsOf, merge)
+  const settings = saved ?? merge(await read($, alertSettingsAtom))
   await update($, alertSettingsAtom, () => settings)
   await update($, alertStateAtom, s => ({
     ...s,
@@ -1233,7 +1275,6 @@ async function saveAlerts($: EngineInterface, change: Partial<AlertSettings>): P
       Object.fromEntries(Object.entries(tracks).map(([kind, t]) => [kind, { ...t, forecastAlerted: false }])),
     )
   }
-  await quietly(() => $.store.set('alerts', settings))
   await quietly(() => armLimitReminders($))
   await quietly(() => armCacheReminder($))
 }
@@ -1262,9 +1303,10 @@ function displaySettingsOf(value: unknown): DisplaySettings {
 
 /** Saves a change to what shows and where the bars warn, for this and every later session. */
 async function saveDisplay($: EngineInterface, change: Partial<DisplaySettings>): Promise<void> {
-  const settings = { ...(await read($, displayAtom)), ...change }
+  const merge = (s: DisplaySettings): DisplaySettings => ({ ...s, ...change })
+  const saved = await storeSetting($, 'display', displaySettingsOf, merge)
+  const settings = saved ?? merge(await read($, displayAtom))
   await update($, displayAtom, () => settings)
-  await quietly(() => $.store.set('display', settings))
 }
 
 /** A pair of levels as a Select's value and label. */
@@ -1821,9 +1863,9 @@ async function testNotification($: EngineInterface): Promise<void> {
 
 /** Saves a change to the budgets, for this and every later session, and checks them at once. */
 async function saveBudgets($: EngineInterface, change: (b: BudgetSettings) => BudgetSettings): Promise<void> {
-  const settings = change(await read($, budgetsAtom))
+  const saved = await storeSetting($, 'budgets', budgetsOf, change)
+  const settings = saved ?? change(await read($, budgetsAtom))
   await update($, budgetsAtom, () => settings)
-  await quietly(() => $.store.set('budgets', settings))
   await quietly(() => checkBudgets($))
 }
 
@@ -2077,6 +2119,8 @@ export const register: Register = on => {
       return next(e)
     }
 
+    // Settings another session saved since: its budgets and alert levels apply to this prompt.
+    await quietly(() => loadSettings($))
     let contextStart: number | null = null
     await quietly(async () => {
       const usage = await $.session.usage()

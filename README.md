@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.6. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.7. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -204,6 +204,8 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
   - **Plan limit bars warn:** where the 5-hour and weekly bars turn amber, then red. Pick 50 and 75%, 60 and 80%, 75 and 90% (the default), 80 and 95%, or 90 and 98%.
 
   The warning levels set the colours of the bars, the figures beside them and the chip, and when the **Compact now** button shows on the Now tab. Alerts keep their own levels. These choices are saved for every session too.
+
+  A change you make in one session leaves the others' changes in place, and reaches other open sessions at their next prompt or when their Settings tab opens.
 
 ### Accessibility
 

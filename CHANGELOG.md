@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.7] - 2026-12-21
+
+### Fixed
+
+- **A setting saved in one session erased what another had saved.** Each session read the settings once, when it started, and every change wrote its whole copy back. A daily budget set in one session disappeared when another set a weekly one, and the same went for alert and display settings. Other sessions also kept alerting and reminding by their old copy. A change is now applied to what's saved at that moment, and each session takes up other sessions' changes at its next prompt or when its Settings tab opens.
+
 ## [1.7.6] - 2026-12-21
 
 ### Fixed
@@ -318,6 +324,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.7]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.3...v1.7.4

@@ -3422,3 +3422,29 @@ test('the model under the context bar and in the report follows /model', async (
   const report = [...files.values()].find(text => text.startsWith('# Usage report')) ?? ''
   expect(report).toContain('Sonnet 5.5')
 })
+
+test("saving a setting keeps what another session saved, and each prompt takes up the other session's settings", async ($, on) => {
+  const { stored, toasts } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  // Another session sets a daily budget and turns the alert sound off after this one started.
+  stored.set('budgets', { measure: 'cost', all: { cost: { daily: 10, weekly: null } }, projects: {} })
+  stored.set('alerts', { ...(stored.get('alerts') as object | undefined), sound: false, context: 50 })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-settings' })
+  // Opening Settings shows them.
+  expect(propsOf(await ui.drawn(), 'budget-all-daily')?.value).toBe('10')
+  await ui.select({ key: 'budget-all-weekly', value: '50' } as never)
+  await ui.select({ key: 'alert-notify', value: 'on' } as never)
+  await ui.unmount()
+  const budgets = stored.get('budgets') as { all: { cost: { daily: number | null; weekly: number | null } } }
+  expect(budgets.all.cost).toEqual({ daily: 10, weekly: 50 })
+  const alerts = stored.get('alerts') as { sound: boolean; notify: boolean; context: number }
+  expect([alerts.sound, alerts.notify, alerts.context]).toEqual([false, true, 50])
+
+  // Another session lowers the context alert to 20%: this session's next prompt alerts at it.
+  stored.set('alerts', { ...alerts, context: 20 })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  expect(toasts.some(t => t.includes('Context 22% full'))).toBe(true)
+})
