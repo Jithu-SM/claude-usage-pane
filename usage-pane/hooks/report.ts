@@ -124,8 +124,13 @@ export function configDirOf(transcriptPath: string | null): { path: string; sep:
 /** A link that opens a saved file. */
 export function fileUrl(path: string): string {
   const slashed = path.replace(/\\/g, '/')
+  // Each folder name whole: a # or ? in one would otherwise end the path. A drive letter stays.
+  const encoded = slashed
+    .split('/')
+    .map(part => (/^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)))
+    .join('/')
 
-  return `file://${slashed.startsWith('/') ? '' : '/'}${encodeURI(slashed)}`
+  return `file://${slashed.startsWith('/') ? '' : '/'}${encoded}`
 }
 
 /** Text that sits safely in a Markdown table cell. */

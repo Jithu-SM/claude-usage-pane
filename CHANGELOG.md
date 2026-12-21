@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.36] - 2026-12-21
+
+### Fixed
+
+- **A broken file link when a folder name had `#` or `?`.** The link to a saved report or CSV export left `#` and `?` as they were, so a folder such as "C# notes" cut the link short at the `#`. Each folder name in the link is now encoded whole.
+
 ## [1.7.35] - 2026-12-21
 
 ### Fixed
@@ -492,6 +498,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.36]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.35...v1.7.36
 [1.7.35]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.34...v1.7.35
 [1.7.34]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.33...v1.7.34
 [1.7.33]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.32...v1.7.33

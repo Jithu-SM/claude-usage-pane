@@ -1759,6 +1759,10 @@ test('report names, folders and links', async () => {
   expect(reportsDir('C:\\Users\\me\\.claude\\projects\\x\\a.jsonl', null)).toBe('C:\\Users\\me\\.claude\\usage-reports')
   expect(reportsDir(null, '/Users/me/code/shop')).toBe('/Users/me/code/shop/.claude/usage-reports')
   expect(fileUrl('/Users/me/.claude/usage-reports/a b.md')).toBe('file:///Users/me/.claude/usage-reports/a%20b.md')
+  // A # or ? in a folder name is part of the path, not a fragment or a query.
+  expect(fileUrl('/Users/me/C# notes/what?/r.md')).toBe('file:///Users/me/C%23%20notes/what%3F/r.md')
+  expect(fileUrl('C:\\Users\\me\\100% done\\r.md')).toBe('file:///C:/Users/me/100%25%20done/r.md')
+  expect(fileUrl('/Users/me/café/r.md')).toBe('file:///Users/me/caf%C3%A9/r.md')
   expect(snippet('\n  fix   the cart\nmore')).toBe('fix the cart')
   expect(snippet('x'.repeat(100))).toBe(`${'x'.repeat(79)}…`)
   expect(snippet('  \n ')).toBeNull()
