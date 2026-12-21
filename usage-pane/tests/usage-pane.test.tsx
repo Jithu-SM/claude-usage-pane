@@ -12,7 +12,7 @@ import { csvField, csvText, exportFileName, historyRows } from '../hooks/csv'
 import { bigPromptOf, draftChars, draftWarning, mentionsIn, tokensOfChars } from '../hooks/bigprompt'
 import { TARGETS_KEPT, callTokens, compacted, emptyTally, withAgentCall, withCall } from '../hooks/sessiontools'
 import { forecastOf, trackReading } from '../hooks/forecast'
-import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
+import { fileUrl, reportFileName, reportText, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
 import type { BgAgent, PromptUsage } from '../types'
@@ -3447,4 +3447,52 @@ test("saving a setting keeps what another session saved, and each prompt takes u
   await step($, 't1', 0)
   await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
   expect(toasts.some(t => t.includes('Context 22% full'))).toBe(true)
+})
+
+test("the session's prompts, tokens and cost by model stay with the conversation", async ($, on) => {
+  engine(on, () => 88_223)
+  const kept: Record<string, unknown[]> = {}
+  for (const key of ['totals', 'last', 'mainModels']) {
+    on('state.set', { plugin: 'usage-pane', key } as never, ((_: unknown, e: { lasts?: string }, next: (e: unknown) => unknown) => {
+      ;(kept[key] ??= []).push(e.lasts)
+
+      return next(e)
+    }) as never)
+  }
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  for (const key of ['totals', 'last', 'mainModels']) {
+    expect(kept[key]?.length).toBeGreaterThan(0)
+    expect(kept[key]?.every(l => l === 'transcript')).toBe(true)
+  }
+})
+
+test('a report from a resumed session says its earlier prompts are not listed', () => {
+  const input = {
+    now: Date.parse('2026-12-21T15:00:00Z'),
+    project: '/Users/me/code/shop',
+    model: 'claude-opus-5-5',
+    sessionStartedAt: null,
+    costUsd: 4.2,
+    byModel: modelBreakdown({ costUsd: 4.2, main: NO_MAIN_MODELS, current: null, agents: [], isPriceGuessed: false }),
+    budgets: [],
+    // A resume brings the totals back; each prompt's row isn't kept.
+    totals: { prompts: 12, input: 40_000, cached: 3_000_000, output: 20_000 },
+    rows: [],
+    rowsKept: 300,
+    current: null,
+    fill: null,
+    limits: [],
+    limitTracks: {},
+    agents: [],
+    background: { tasks: [], wakeups: [] },
+    contents: null,
+    alerts: [],
+  }
+  const text = reportText(input as never)
+  expect(text).toContain("The session's 12 prompts came before it was resumed, so none is listed.")
+  expect(text).not.toContain('No prompts yet')
+  expect(reportText({ ...input, totals: { prompts: 0, input: 0, cached: 0, output: 0 } } as never)).toContain('No prompts yet in this session.')
 })

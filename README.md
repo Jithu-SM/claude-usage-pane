@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.7. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.8. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -61,7 +61,7 @@ What's happening in this session, on one screen:
   - the tokens and cost of the replies Claude wrote to handle its notices (split evenly when one reply handles several tasks)
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
-- **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm. **Save usage report** saves a report of the session (see [Usage report](#usage-report)), and a link under it opens the last one.
+- **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm. These figures stay with the conversation: a resume brings them back, and `/clear` starts them over. **Save usage report** saves a report of the session (see [Usage report](#usage-report)), and a link under it opens the last one.
 - **By model:** the session's cost split by the model that answered, most expensive first, with each model's share, tokens and whether it ran the main conversation, agents or both. When one model did everything, it's a single line, for example "All on Opus 5.5".
   - The dollars are Claude Code's own estimate, the same one `/cost` totals. The mod has no price list of its own.
   - Each subagent's cost is Claude Code's figure for that agent.

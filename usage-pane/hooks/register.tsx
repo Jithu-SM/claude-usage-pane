@@ -2223,10 +2223,12 @@ export const register: Register = on => {
         isAborted: e.isAborted,
         costUsd,
       }
-      await update($, lastAtom, () => done)
+      // The session's figures stay with the conversation: a resume or a fork brings them back,
+      // and /clear starts them over.
+      await update($, lastAtom, () => done, { lasts: 'transcript' })
       // Its part of the cost by model: what it added, less what agents added meanwhile.
       const mainCost = mainCostOf(costUsd, finished.agentCostStart, agentCostOf(await read($, agentsAtom)))
-      await update($, mainModelsAtom, m => addPrompt(m, done, mainCost, costEnd))
+      await update($, mainModelsAtom, m => addPrompt(m, done, mainCost, costEnd), { lasts: 'transcript' })
       if (mainCost !== null && mainCost > 0) {
         const shares = costDays(splitCost(promptModels(done), mainCost))
         await update($, modelsPendingAtom, p => ({ ...p, models: addModelDays(p.models, shares) }))
@@ -2252,7 +2254,7 @@ export const register: Register = on => {
         input: t.input + done.input + done.cacheWrite,
         cached: t.cached + done.cached,
         output: t.output + done.output,
-      }))
+      }), { lasts: 'transcript' })
 
       // A line under the reply in the transcript, for prompts that reached the model.
       if (done.requests > 0 || inputOf(done) > 0) {

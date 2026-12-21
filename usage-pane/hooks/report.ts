@@ -214,12 +214,18 @@ export function reportText(r: ReportInput): string {
   if (r.project !== null) out.push(`Project: \`${shortPath(r.project, [])}\``, '')
 
   const first = prompts[0]
-  if (first === undefined) {
+  // Each prompt's row isn't kept with the conversation: a resumed session lists those since.
+  const unlisted = r.totals.prompts - r.rows.length
+  if (first === undefined && r.totals.prompts === 0) {
     out.push('No prompts yet in this session.', '')
+  } else if (first === undefined) {
+    out.push(`The session's ${plural(r.totals.prompts, 'prompt')} came before it was resumed, so none is listed.`, '')
   } else {
     let coverage = `Covers ${plural(prompts.length, 'prompt')} since ${whenAt(first.startedAt, now)}.`
-    if (r.rows.length >= r.rowsKept && r.totals.prompts > r.rows.length) {
+    if (unlisted > 0 && r.rows.length >= r.rowsKept) {
       coverage += ` The session had ${r.totals.prompts}; the list keeps the last ${r.rowsKept}.`
+    } else if (unlisted > 0) {
+      coverage += ` The session had ${r.totals.prompts}; those before it was resumed aren't listed.`
     }
     out.push(coverage, '')
   }

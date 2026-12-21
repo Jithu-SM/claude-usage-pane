@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.8] - 2026-12-21
+
+### Fixed
+
+- **Session figures after a resume or `/clear`.** The prompt count, tokens, last prompt and cost by model were held only while the session ran. After a resume or an app restart, the Session line said "0 prompts · 0 in · 0 out" beside the whole session's cost, and the report said "No prompts yet". After `/clear`, the old prompts and tokens stayed while the cost started over. These figures now stay with the conversation: a resume or a fork brings them back, and `/clear` starts them over. A resumed session's report says its earlier prompts aren't listed.
+
 ## [1.7.7] - 2026-12-21
 
 ### Fixed
@@ -324,6 +330,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.8]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.4...v1.7.5
