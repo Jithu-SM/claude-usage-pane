@@ -1185,38 +1185,48 @@ async function checkContext($: EngineInterface, fill: Fill): Promise<void> {
   const threshold = (await read($, alertSettingsAtom)).context
   const percent = fill.percent
   if (threshold === null || percent === null) return
-  const state = await read($, alertStateAtom)
+  // Decided inside the write, so two checks at once can't both find it unfired.
+  let isNew = false
+  await update($, alertStateAtom, s => {
+    isNew = false
+    if (!s.contextFired && percent >= threshold) {
+      isNew = true
 
-  if (!state.contextFired && percent >= threshold) {
-    await update($, alertStateAtom, s => ({ ...s, contextFired: true }))
+      return { ...s, contextFired: true }
+    }
+
+    return s.contextFired && percent < threshold - REARM_POINTS ? { ...s, contextFired: false } : s
+  })
+
+  if (isNew) {
     const compactPercent =
       fill.compactAt !== null && fill.window > 0 ? Math.round((fill.compactAt / fill.window) * 100) : null
     const tail =
       compactPercent !== null ? ` · auto-compact at ${compactPercent}%` : ' · auto-compact is off, consider /compact'
     await raiseAlert($, `Context ${percent}% full${tail}`, percent >= 90 ? 'error' : 'warning')
-  } else if (state.contextFired && percent < threshold - REARM_POINTS) {
-    await update($, alertStateAtom, s => ({ ...s, contextFired: false }))
   }
 }
 
 async function checkLimits($: EngineInterface, limits: readonly Limit[]): Promise<void> {
   const threshold = (await read($, alertSettingsAtom)).limit
   if (threshold === null || limits.length === 0) return
-  const state = await read($, alertStateAtom)
-  const fired = new Set(state.limitsFired)
-  const crossed: Limit[] = []
-  for (const l of limits) {
-    if (!fired.has(l.kind) && l.percentUsed >= threshold) {
-      fired.add(l.kind)
-      crossed.push(l)
-    } else if (fired.has(l.kind) && l.percentUsed < threshold - REARM_POINTS) {
-      fired.delete(l.kind)
+  // Decided inside the write, so two checks at once can't both find a limit unalerted.
+  let crossed: Limit[] = []
+  await update($, alertStateAtom, state => {
+    const fired = new Set(state.limitsFired)
+    crossed = []
+    for (const l of limits) {
+      if (!fired.has(l.kind) && l.percentUsed >= threshold) {
+        fired.add(l.kind)
+        crossed.push(l)
+      } else if (fired.has(l.kind) && l.percentUsed < threshold - REARM_POINTS) {
+        fired.delete(l.kind)
+      }
     }
-  }
-  const limitsFired = [...fired].sort()
-  if (limitsFired.join() !== [...state.limitsFired].sort().join()) {
-    await update($, alertStateAtom, s => ({ ...s, limitsFired }))
-  }
+    const limitsFired = [...fired].sort()
+
+    return limitsFired.join() !== [...state.limitsFired].sort().join() ? { ...state, limitsFired } : state
+  })
 
   const now = await $.clock.now()
   const tracks = await read($, limitTracksAtom)
@@ -1263,12 +1273,24 @@ async function checkForecast($: EngineInterface, limits: readonly Limit[]): Prom
     const forecast = forecastOf(l, track, now)
     const fullIn = forecast?.fullIn ?? null
     const isCovered = settings.limit !== null && l.percentUsed >= settings.limit
-    if (!track.forecastAlerted && forecast !== null && fullIn !== null && fullIn <= within * 60_000 && !isCovered) {
-      await update($, limitTracksAtom, t => ({ ...t, [l.kind]: { ...(t[l.kind] ?? track), forecastAlerted: true } }))
+    const isDue = forecast !== null && fullIn !== null && fullIn <= within * 60_000 && !isCovered
+    const isClear = fullIn === null || fullIn > within * 60_000 * FORECAST_REARM
+    // Decided inside the write, so two checks at once can't both find it unalerted.
+    let isNew = false
+    await update($, limitTracksAtom, t => {
+      isNew = false
+      const held = t[l.kind] ?? track
+      if (!held.forecastAlerted && isDue) {
+        isNew = true
+
+        return { ...t, [l.kind]: { ...held, forecastAlerted: true } }
+      }
+
+      return held.forecastAlerted && isClear ? { ...t, [l.kind]: { ...held, forecastAlerted: false } } : t
+    })
+    if (isNew && forecast !== null) {
       const resetsIn = forecast.resetsIn !== null ? ` · resets in ${aboutDuration(forecast.resetsIn)}` : ''
       await raiseAlert($, `${forecastText(l.kind, forecast) ?? ''}${resetsIn}`, forecastTone(forecast) ?? 'warning')
-    } else if (track.forecastAlerted && (fullIn === null || fullIn > within * 60_000 * FORECAST_REARM)) {
-      await update($, limitTracksAtom, t => ({ ...t, [l.kind]: { ...(t[l.kind] ?? track), forecastAlerted: false } }))
     }
   }
 }

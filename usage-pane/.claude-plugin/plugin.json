@@ -1,6 +1,6 @@
 {
   "name": "usage-pane",
-  "version": "1.7.22",
+  "version": "1.7.23",
   "description": "A tabbed side pane with context fill and what fills it (the biggest file reads, command output and tool results, now and over the whole session), live prompt tokens, background tasks, session totals with the cost split by model, plan limits with a pace forecast, daily and weekly budgets with alerts, reminders as system notifications on macOS, Windows and Linux when a plan limit resets and before the prompt cache expires, auto-compact controls, usage alerts, a heads-up before a big prompt, display settings with your own warning levels, a 7-day usage history by project or model with a weekly recap and a CSV export of all 60 days, and a /usage-report command that saves a session report to a Markdown file, plus a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line",
   "author": {
     "name": "Jithu S"

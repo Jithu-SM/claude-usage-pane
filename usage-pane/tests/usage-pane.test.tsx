@@ -3836,3 +3836,12 @@ test('with notifications off, a "When I\'ve left" cache reminder pops up in the 
   expect(notices).toEqual([])
   expect(runs.some(argv => String(argv.at(-1)).includes('prompt cache'))).toBe(false)
 })
+
+test('two checks at once raise each alert once', async ($, on) => {
+  const { toasts } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  // Context at 85% and the 5-hour limit at 95%, measured twice at the same moment.
+  await Promise.all([$.session.measure(measured(340_000, 95)), $.session.measure(measured(340_000, 95))])
+  expect(toasts.filter(t => t.includes('Context 85% full')).length).toBe(1)
+  expect(toasts.filter(t => t.includes('5-hour limit 95% used')).length).toBe(1)
+})

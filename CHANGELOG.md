@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.23] - 2026-12-21
+
+### Fixed
+
+- **An alert could fire twice.** When two checks ran at the same moment, such as a reply's end and a usage reading, each found the context, plan-limit or forecast alert not yet raised, and both raised it. Each check now decides inside the same write that marks the alert raised, so only one of them can.
+
 ## [1.7.22] - 2026-12-21
 
 ### Fixed
@@ -414,6 +420,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.23]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.22...v1.7.23
 [1.7.22]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.21...v1.7.22
 [1.7.21]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.20...v1.7.21
 [1.7.20]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.19...v1.7.20
