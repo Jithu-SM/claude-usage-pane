@@ -4,6 +4,8 @@ import type {
   BuiltinToolResults,
   Color,
   EngineInterface,
+  PromptSubmitInput,
+  PromptSubmitResult,
   Register,
   SessionUsage,
   TurnUsage,
@@ -88,6 +90,16 @@ import {
 import { changeText, hasCost, hasUseBefore, recapLine, recapOf, tokensIn, weekKeys, weekLabel } from './recap'
 import { ownLine, withCommandOutput, type StatusInput } from './statusline'
 import { csvText, exportFileName, historyRows } from './csv'
+import {
+  askText,
+  bigPromptOf,
+  draftChars,
+  draftWarning,
+  mentionsIn,
+  sentWarning,
+  tokensOfChars,
+  type BigPrompt,
+} from './bigprompt'
 import { clockTime, configDirOf, fileUrl, reportFileName, reportsDir, reportText } from './report'
 import {
   CARRIED_KEYS,
@@ -163,10 +175,14 @@ const DEFAULT_ALERTS: AlertSettings = {
   limitReset: 90,
   cacheReminder: 'away',
   remindNotify: true,
+  bigPrompt: 'warn',
+  bigPromptShare: 10,
 }
 const alertSettingsAtom = atom({ plugin: 'usage-pane', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
-  shape: 'alert-settings-3',
+  shape: 'alert-settings-4',
 })
+/** The prompt box's draft, estimated in tokens; null while it's small or empty. */
+const draftAtom = atom({ plugin: 'usage-pane', key: 'draftTokens' } as const, null as number | null)
 const alertStateAtom = atom(
   { plugin: 'usage-pane', key: 'alertState' } as const,
   { contextFired: false, limitsFired: [], recent: [] },
@@ -877,7 +893,114 @@ function alertSettingsOf(value: unknown): AlertSettings {
         ? v.cacheReminder
         : DEFAULT_ALERTS.cacheReminder,
     remindNotify: typeof v.remindNotify === 'boolean' ? v.remindNotify : DEFAULT_ALERTS.remindNotify,
+    bigPrompt:
+      v.bigPrompt === 'off' || v.bigPrompt === 'warn' || v.bigPrompt === 'ask' ? v.bigPrompt : DEFAULT_ALERTS.bigPrompt,
+    bigPromptShare:
+      v.bigPromptShare === 5 || v.bigPromptShare === 10 || v.bigPromptShare === 20
+        ? v.bigPromptShare
+        : DEFAULT_ALERTS.bigPromptShare,
   }
+}
+
+// ---------------------------------------------------------------------------
+// A heads-up before a big prompt
+
+/** The size of each file the draft names after an `@`, by its path. */
+const mentionSizes = new Map<string, number>()
+/** Counts measurements, so a slow one never overwrites a newer one. */
+let draftSeq = 0
+/** Drafts under this many tokens aren't kept: no row is drawn for them. */
+const DRAFT_FLOOR = 1_000
+/** Prompts the person sent: at the terminal, through Remote Control, or from an app. */
+const PERSON = new Set(['composer', 'bridge', 'sdk'])
+const SEND = 'Send'
+const DONT_SEND = "Don't send"
+
+/** What the files a prompt names after an `@` hold, in characters, read from their size on disk. */
+async function mentionChars($: EngineInterface, text: string): Promise<number> {
+  const paths = mentionsIn(text)
+  if (paths.length === 0) return 0
+  // `@` paths are read from the session's directory.
+  const cwd = (await orNull(() => $.session.cwd())) ?? ''
+  let chars = 0
+  for (const path of paths) {
+    const full = /^([/\\]|[A-Za-z]:[/\\])/.test(path) || cwd === '' ? path : `${cwd}/${path}`
+    let size = mentionSizes.get(full)
+    if (size === undefined) {
+      const stat = await orNull(() => $.fs.stat(full))
+      size = stat !== null && stat.kind === 'file' ? stat.size : 0
+      mentionSizes.set(full, size)
+    }
+    chars += size
+  }
+
+  return chars
+}
+
+/** Measures the draft as the prompt box now holds it, for the row above the box. */
+async function measureDraft($: EngineInterface, text: string): Promise<void> {
+  const seq = ++draftSeq
+  const tokens = text === '' ? 0 : tokensOfChars(draftChars(text) + (await mentionChars($, text)))
+  if (seq !== draftSeq) return
+  const kept = tokens >= DRAFT_FLOOR ? tokens : null
+  if ((await read($, draftAtom)) !== kept) await update($, draftAtom, () => kept)
+}
+
+/**
+ * At Enter, where every paste can be measured: a big prompt the person sent waits for Send or
+ * Don't send under Ask first. Under Warn the heads-up comes as it's sent, but where the row
+ * above the terminal's prompt box already showed it.
+ */
+async function bigPromptAtSubmit(
+  $: EngineInterface,
+  e: PromptSubmitInput,
+  next: (e: PromptSubmitInput) => Promise<PromptSubmitResult>,
+): Promise<PromptSubmitResult> {
+  if (!PERSON.has(e.origin.kind) || e.command !== undefined || e.isMeta === true) return next(e)
+  const settings = await read($, alertSettingsAtom)
+  if (settings.bigPrompt === 'off') return next(e)
+  let b: BigPrompt | null = null
+  let drafted: number | null = null
+  try {
+    const fill = await read($, fillAtom)
+    const tokens = tokensOfChars(e.text.length + (await mentionChars($, e.text)))
+    b = bigPromptOf(tokens, fill, settings.bigPromptShare)
+    const row = await read($, draftAtom)
+    if (row !== null && bigPromptOf(row, fill, settings.bigPromptShare) !== null) drafted = row
+  } catch {
+    b = null
+  }
+  await quietly(() => update($, draftAtom, () => null))
+  if (b === null) return next(e)
+  const surfaces = (await orNull(() => $.session.surfaces())) ?? []
+
+  // With no one to ask (a -p run), the prompt goes.
+  if (settings.bigPrompt === 'ask' && surfaces.length > 0) {
+    let answer: string
+    try {
+      answer = await $.ui.ask(askText(b), [SEND, DONT_SEND])
+    } catch {
+      // Dismissed: as Don't send.
+      answer = DONT_SEND
+    }
+    if (answer !== SEND) {
+      const copied = await orNull(() => $.ui.copy({ text: e.text }))
+
+      return { drop: copied?.isCopied === true ? 'Not sent. The prompt is on your clipboard.' : 'Not sent.' }
+    }
+
+    return next(e)
+  }
+
+  const result = await next(e)
+  // A collapsed paste the row couldn't count makes the prompt bigger than the row said.
+  const isShown = surfaces.includes('terminal') && drafted !== null && drafted >= b.tokens * 0.9
+  if (!isShown && result.drop === undefined) {
+    const warned = b
+    await quietly(() => raiseAlert($, sentWarning(warned), warned.tone))
+  }
+
+  return result
 }
 
 async function raiseAlert($: EngineInterface, text: string, tone: 'warning' | 'error'): Promise<void> {
@@ -2199,7 +2322,48 @@ export const register: Register = on => {
       })
     }
 
-    return next(e)
+    return bigPromptAtSubmit($, e, next)
+  })
+
+  // A big prompt: a row above the terminal's prompt box while it's drafted, for what can be
+  // measured there (typed text, short pastes, @ files). A long paste shows only as a placeholder,
+  // and the desktop app's box is its own, so those are measured as the prompt is sent.
+  on('prompt.edit', async ($, e, next) => {
+    const result = await next(e)
+    await quietly(async () => {
+      if ((await read($, alertSettingsAtom)).bigPrompt === 'off') return
+      void measureDraft($, result.text).catch(() => undefined)
+    })
+
+    return result
+  })
+
+  on('prompt.change', async ($, e, next) => {
+    const result = await next(e)
+    if (e.text === '') mentionSizes.clear()
+    await quietly(async () => {
+      if (e.text === '' || (await read($, alertSettingsAtom)).bigPrompt !== 'off') {
+        void measureDraft($, e.text).catch(() => undefined)
+      }
+    })
+
+    return result
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const settings = await read($, alertSettingsAtom)
+    const tokens = await read($, draftAtom)
+    if (settings.bigPrompt === 'off' || tokens === null) return next(e)
+    const b = bigPromptOf(tokens, await read($, fillAtom), settings.bigPromptShare)
+    if (b === null) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+
+    return (
+      <Box key="big-prompt" flexDirection="row" gap={1}>
+        <Text color={b.tone}>⚠</Text>
+        <Text wrap="wrap">{draftWarning(b)}</Text>
+      </Box>
+    )
   })
 
   on('session.compact', async ($, e, next) => {
@@ -3029,6 +3193,33 @@ export const register: Register = on => {
           options={levelOptions([0.5, 1, 2, 5], n => usd(n))}
           onSelect={value => saveAlerts($, { promptCost: levelOf(value) })}
         />
+        <Select
+          key="alert-big-prompt"
+          label="Big prompts"
+          value={alertSettings.bigPrompt}
+          options={[
+            { value: 'warn', label: 'Warn' },
+            { value: 'ask', label: 'Ask first' },
+            { value: 'off', label: 'Off' },
+          ]}
+          onSelect={value => saveAlerts($, { bigPrompt: value === 'ask' ? 'ask' : value === 'off' ? 'off' : 'warn' })}
+        />
+        {alertSettings.bigPrompt !== 'off' ? (
+          <Select
+            key="alert-big-share"
+            label="Warn from"
+            value={String(alertSettings.bigPromptShare)}
+            options={[5, 10, 20].map(n => ({ value: String(n), label: `${n}% of the context` }))}
+            onSelect={value => saveAlerts($, { bigPromptShare: value === '5' ? 5 : value === '20' ? 20 : 10 })}
+          />
+        ) : null}
+        {alertSettings.bigPrompt !== 'off' ? (
+          <Text size="footnote" dimColor wrap="wrap">
+            {alertSettings.bigPrompt === 'ask'
+              ? "A big prompt waits at Enter for Send or Don't send. Don't send copies it to your clipboard."
+              : 'In the terminal, a row above the prompt box warns as you type or add @ files. Long pastes, and every prompt in the desktop app, are measured as they are sent.'}
+          </Text>
+        ) : null}
         <Box flexDirection="row" gap={2}>
           <Select
             key="alert-sound"

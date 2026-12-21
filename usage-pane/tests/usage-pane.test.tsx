@@ -9,6 +9,7 @@ import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
 import { statusParts, visibleWidth, withCommandOutput } from '../hooks/statusline'
 import { csvField, csvText, exportFileName, historyRows } from '../hooks/csv'
+import { bigPromptOf, draftChars, draftWarning, mentionsIn, tokensOfChars } from '../hooks/bigprompt'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -851,6 +852,8 @@ for (const surface of SURFACES) {
       limitReset: 90,
       cacheReminder: 'away',
       remindNotify: true,
+      bigPrompt: 'warn',
+      bigPromptShare: 10,
     })
 
     await $.session.measure(measured(240_000))
@@ -2816,4 +2819,241 @@ test('CSV rows, fields and names', async () => {
   expect(historyRows({}, {})).toEqual([])
   expect(exportFileName('2026-12-18', 1)).toBe('usage-history-2026-12-18.csv')
   expect(exportFileName('2026-12-18', 3)).toBe('usage-history-2026-12-18-3.csv')
+})
+
+// A heads-up before a big prompt. The window is 400k and auto-compact is at 92%.
+type Edit = { text: string; cursor: number; start: number; end: number; inputText: string; key?: unknown }
+
+/**
+ * The prompt box as the terminal keeps it, each edit spliced in. (A long paste never comes as an
+ * edit: the engine puts its placeholder in the box, raising `prompt.change`.) Answers Ask first's
+ * question with `answer`, and records clipboard copies.
+ */
+function promptBox(on: On) {
+  on('prompt.edit', ((_: unknown, e: Edit) => {
+    const text = e.text.slice(0, e.start) + e.inputText + e.text.slice(e.end)
+
+    return { text, cursor: e.start + e.inputText.length }
+  }) as never)
+  on('prompt.change', ((_: unknown, e: { text: string }) => ({ text: e.text })) as never)
+  const asked: string[] = []
+  const answer: { value: string | null } = { value: 'Send' }
+  on('tool.call', { tool: 'AskUserQuestion' } as never, ((_: unknown, e: { questions: { question: string }[] }) => {
+    const question = e.questions[0]?.question ?? ''
+    asked.push(question)
+    if (answer.value === null) return { deny: 'dismissed' }
+
+    return { result: { questions: e.questions, answers: { [question]: answer.value } } }
+  }) as never)
+  const copies: string[] = []
+  on('ui.copy', ((_: unknown, e: { text: string }) => {
+    copies.push(e.text)
+
+    return { value: { isCopied: true } }
+  }) as never)
+
+  return { asked, answer, copies }
+}
+
+/** The prompt box's events, which the test engine raises like any other. */
+const box = ($: Engine) =>
+  $.prompt as unknown as { edit: (e: unknown) => Promise<unknown>; change: (e: unknown) => Promise<unknown> }
+
+/** Types `inputText` at the end of the draft, as one burst of keys; resolves to the box after it. */
+async function typeIn($: Engine, draft: string, inputText: string): Promise<string> {
+  const result = (await box($).edit({
+    origin: { kind: 'composer' },
+    text: draft,
+    cursor: draft.length,
+    start: draft.length,
+    end: draft.length,
+    inputText,
+  } as never)) as { text: string }
+  await settle()
+
+  return result.text
+}
+
+async function aboveRow($: Engine) {
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 5, bodyColumns: 120, scroll: {}, view: {} },
+  } as never)
+  const row = findNode(await ui.drawn(), node => node.props?.key === 'big-prompt')
+  const text = (await ui.find({ key: 'big-prompt' }))?.text
+  const tone = ((row?.children ?? [])[0] as Drawn | undefined)?.props?.color
+  await ui.unmount()
+
+  return { text, tone }
+}
+
+/** A prompt of `chars` characters, in lines. */
+const lines = (chars: number) => `${'y'.repeat(99)}\n`.repeat(Math.floor(chars / 100)) + 'y'.repeat(chars % 100)
+
+test('in the terminal, a row above the prompt box warns once a draft is big', async ($, on) => {
+  const { surfaces } = engine(on, () => 290_000)
+  surfaces.list = ['terminal']
+  promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+
+  let draft = await typeIn($, '', 'summarise this: ')
+  expect((await aboveRow($)).text).toBeUndefined()
+
+  // 157,500 more characters: ~45k tokens on a context at 73%.
+  draft = await typeIn($, draft, lines(157_500))
+  let row = await aboveRow($)
+  expect(row.text).toBe('⚠This prompt adds ~45k tokens, 11% of the context: 73% → 84%. Auto-compact is close (92%).')
+  expect(row.tone).toBe('warning')
+
+  // More takes it past auto-compact: red.
+  draft = await typeIn($, draft, lines(140_000))
+  row = await aboveRow($)
+  expect(row.text).toBe('⚠This prompt adds ~85k tokens, 21% of the context: 73% → 94%. That passes auto-compact (92%).')
+  expect(row.tone).toBe('error')
+
+  // Sent or cleared, the row goes.
+  await box($).change({ text: '', cursor: 0, origin: { kind: 'clear' } })
+  await settle()
+  expect((await aboveRow($)).text).toBeUndefined()
+})
+
+test("in the terminal, a long paste is measured as it's sent, unless the row already showed it", async ($, on) => {
+  const { surfaces, toasts } = engine(on, () => 290_000)
+  surfaces.list = ['terminal']
+  promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const send = (text: string) => $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } } as never)
+  const added = () => toasts.filter(t => t.includes('prompt added'))
+
+  // The engine puts a long paste in the box as a placeholder; mods never see what it holds.
+  const typed = await typeIn($, '', 'summarise this: ')
+  await box($).change({ text: `${typed}[Pasted text #1 +1576 lines]`, cursor: 44, origin: { kind: 'engine' } })
+  await settle()
+  expect((await aboveRow($)).text).toBeUndefined()
+  // Sent, the paste is in the text.
+  await send(`${typed}${lines(157_500)}`)
+  expect(added()).toEqual(['⚠ That prompt added ~45k tokens, 11% of the context (about 84% now). Auto-compact is close (92%).'])
+
+  // A prompt the row warned about isn't warned about again.
+  const big = await typeIn($, '', lines(157_500))
+  expect((await aboveRow($)).text).toContain('This prompt adds ~45k tokens')
+  await send(big)
+  expect(added()).toHaveLength(1)
+})
+
+test("files named after an @ count at their size on disk; images don't", async ($, on) => {
+  const { surfaces, stored } = engine(on, () => 88_223)
+  surfaces.list = ['terminal']
+  stored.set('alerts', { bigPromptShare: 5 })
+  promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  // 60k characters typed: ~17.2k tokens, 4% of the context, under 5%.
+  const typed = await typeIn($, '', 'x'.repeat(60_000))
+  expect((await aboveRow($)).text).toBeUndefined()
+  // A 12.4k-character file takes it over; the screenshot isn't counted.
+  await typeIn($, typed, ' @src/cart.ts @shot.png')
+  expect((await aboveRow($)).text).toBe('⚠This prompt adds ~20.7k tokens, 5% of the context: 22% → 27%.')
+})
+
+test('in the desktop app, the heads-up comes as a big prompt is sent', async ($, on) => {
+  const { toasts } = engine(on, () => 290_000)
+  promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const send = (text: string, kind = 'sdk') =>
+    $.prompt.submit({ text, wait: false, origin: { kind } } as never) as Promise<{ text?: string; drop?: string }>
+
+  expect((await send('fix the cart')).text).toBe('fix the cart')
+  expect(toasts.filter(t => t.includes('prompt added'))).toEqual([])
+  // A task's notice isn't the person's prompt.
+  await send('x'.repeat(157_500), 'task-notification')
+  expect(toasts.filter(t => t.includes('prompt added'))).toEqual([])
+
+  const big = 'z'.repeat(157_500)
+  expect((await send(big)).text).toBe(big)
+  expect(toasts).toContain('⚠ That prompt added ~45k tokens, 11% of the context (about 84% now). Auto-compact is close (92%).')
+})
+
+test("Ask first: Send lets a big prompt through; Don't send keeps it out and copies it", async ($, on) => {
+  const { stored, toasts } = engine(on, () => 290_000)
+  stored.set('alerts', { bigPrompt: 'ask' })
+  const { asked, answer, copies } = promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const send = (text: string) =>
+    $.prompt.submit({ text, wait: false, origin: { kind: 'sdk' } } as never) as Promise<{ text?: string; drop?: string }>
+  const big = 'z'.repeat(157_500)
+
+  expect((await send(big)).text).toBe(big)
+  expect(asked).toEqual([
+    'This prompt adds ~45k tokens, 11% of the context: 73% → 84%. Auto-compact is close (92%). Send it?',
+  ])
+  // Asked, so no heads-up after.
+  expect(toasts.filter(t => t.includes('prompt added'))).toEqual([])
+
+  answer.value = "Don't send"
+  expect(await send(big)).toEqual({ drop: 'Not sent. The prompt is on your clipboard.' })
+  expect(copies).toEqual([big])
+  // A dismissed question counts as Don't send.
+  answer.value = null
+  expect((await send(big)).drop).toBe('Not sent. The prompt is on your clipboard.')
+  // A small prompt isn't asked about.
+  expect((await send('fix the cart')).text).toBe('fix the cart')
+  expect(asked).toHaveLength(3)
+})
+
+test('big prompt settings are saved, and Off turns the row, the heads-up and the question off', async ($, on) => {
+  const { stored, toasts, surfaces } = engine(on, () => 290_000)
+  promptBox(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const pane = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await pane.press({ key: 'tab-settings' })
+  expect(propsOf(await pane.drawn(), 'alert-big-prompt')?.value).toBe('warn')
+  expect(propsOf(await pane.drawn(), 'alert-big-share')?.value).toBe('10')
+  await pane.select({ key: 'alert-big-share', value: '20' } as never)
+  await pane.select({ key: 'alert-big-prompt', value: 'off' } as never)
+  expect(await pane.find({ key: 'alert-big-share' })).toBeUndefined()
+  const saved = stored.get('alerts') as { bigPrompt: string; bigPromptShare: number }
+  expect([saved.bigPrompt, saved.bigPromptShare]).toEqual(['off', 20])
+  await pane.unmount()
+
+  await $.prompt.submit({ text: 'z'.repeat(400_000), wait: false, origin: { kind: 'sdk' } } as never)
+  expect(toasts.filter(t => t.includes('prompt added'))).toEqual([])
+  surfaces.list = ['terminal']
+  await typeIn($, '', lines(400_000))
+  expect((await aboveRow($)).text).toBeUndefined()
+})
+
+test('big prompt estimates, pastes, mentions and wording', async () => {
+  expect(tokensOfChars(7)).toBe(2)
+  expect(tokensOfChars(8)).toBe(3)
+
+  // A long paste's placeholder counts for nothing until the prompt is sent.
+  expect(draftChars('see [Pasted text #1] and [Pasted text #2 +11 lines]')).toBe('see  and '.length)
+
+  expect(mentionsIn('read @src/a.ts, @"my notes.md" and @lib/b.ts#L10-20 but not @shot.png or me@x.com')).toEqual([
+    'src/a.ts',
+    'my notes.md',
+    'lib/b.ts',
+  ])
+
+  const fill = { tokens: 100_000, window: 400_000, percent: 25, compactAt: 368_000, categories: [] }
+  expect(bigPromptOf(30_000, fill, 10)).toBeNull()
+  // Before the first reply there's no "before".
+  const first = bigPromptOf(60_000, { ...fill, tokens: null, percent: null }, 10)
+  expect(first === null ? '' : draftWarning(first)).toBe('This prompt adds ~60k tokens, 15% of the context.')
+  // Auto-compact off: no word on it until the window itself is full.
+  const off = bigPromptOf(60_000, { ...fill, compactAt: null }, 10)
+  expect(off === null ? '' : draftWarning(off)).toBe('This prompt adds ~60k tokens, 15% of the context: 25% → 40%.')
+  const over = bigPromptOf(320_000, { ...fill, compactAt: null }, 10)
+  expect(over?.tone).toBe('error')
+  expect(over === null ? '' : draftWarning(over)).toBe(
+    "This prompt adds ~320k tokens, 80% of the context: 25% → 105%. That's more than the context window holds.",
+  )
 })

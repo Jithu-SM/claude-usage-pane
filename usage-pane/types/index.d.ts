@@ -170,9 +170,15 @@ export type AlertSettings = {
   cacheReminder: CacheReminder
   /** Send reminders as system notifications, not only in the session. */
   remindNotify: boolean
+  /** A heads-up before a big prompt, or a question at Enter. */
+  bigPrompt: BigPromptMode
+  /** Where a prompt counts as big: its share of the context window, in percent. */
+  bigPromptShare: 5 | 10 | 20
 }
 
 export type CacheReminder = 'off' | 'away' | 'always'
+
+export type BigPromptMode = 'off' | 'warn' | 'ask'
 
 export type RaisedAlert = { text: string; tone: 'warning' | 'error' | 'reminder'; at: number }
 
@@ -361,6 +367,7 @@ declare module 'claude-code' {
       display: Shaped<DisplaySettings>
       lastReport: Shaped<SavedReport | null>
       lastExport: Shaped<SavedReport | null>
+      draftTokens: number | null
       totals: Shaped<Totals>
       costUsd: number | null
       costGuessed: boolean

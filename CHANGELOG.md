@@ -2,6 +2,16 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.6.0] - 2026-12-21
+
+### Added
+
+- **Big prompt warning.** When a prompt carries a large paste or file, a heads-up says what it adds: `This prompt adds ~45k tokens, 11% of the context: 73% → 84%. Auto-compact is close (92%).`
+  - In the terminal it's a row above the prompt box while you type, counting typed text, short pastes and files named with `@` (by their size on disk). It turns red when the prompt would pass auto-compact.
+  - Long pastes, which the terminal shows as `[Pasted text #1 +245 lines]`, are hidden from mods until Enter. They get a pop-up as the prompt is sent, at their real size. So does every big prompt in the desktop app, which shows mods no draft.
+  - Tokens are estimated at about 3.5 characters each.
+- **Big prompts** setting in Settings → Alerts: **Warn** (default), **Ask first** or **Off**. **Ask first** holds a big prompt at Enter for **Send** or **Don't send**, with long pastes counted. **Don't send** (or closing the question) copies the prompt to the clipboard. **Warn from** sets the size: 5%, 10% or 20% of the context window.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added
@@ -262,6 +272,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.6.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.2.1...v1.3.0
