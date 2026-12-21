@@ -3370,3 +3370,29 @@ test('a failed CronCreate, ScheduleWakeup or TaskStop changes nothing, and the p
   expect(section).not.toContain('undefined')
   await ui.unmount()
 })
+
+test('a teammate dropped before it was seen to finish ends, and an idle one is not running', async ($, on) => {
+  const { agents, clock } = engine(on, () => 88_223)
+  const teammate = (id: string, status: string) =>
+    ({ ...EXPLORER, id, description: `teammate ${id}`, status, taskStatus: status }) as unknown as AgentInfo
+  agents.push(teammate('t1', 'running'), teammate('t2', 'idle'))
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await clock.advance(6_000)
+  const background = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'background' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  // The idle teammate waits for a message: only the working one counts.
+  expect(await background()).toContain('1 running')
+
+  // The engine drops the working one as it ends, between two checks.
+  agents.splice(0, 1)
+  await clock.advance(6_000)
+  const text = await background()
+  expect(text).not.toContain('running')
+  expect(text).toContain('teammate t1')
+  expect(text).toContain('✓')
+})

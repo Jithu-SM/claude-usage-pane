@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.4. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.5. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 

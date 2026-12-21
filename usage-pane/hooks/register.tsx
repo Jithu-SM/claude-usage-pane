@@ -714,6 +714,9 @@ function isFinished(agent: Pick<BgAgent, 'status'>): boolean {
   return FINISHED.has(agent.status)
 }
 
+/** At work, or about to be: an idle teammate, waiting for a message, isn't counted as running. */
+const AT_WORK = new Set(['pending', 'running', 'waiting'])
+
 function bgAgentOf(info: AgentInfo, old: BgAgent | undefined, now: number): BgAgent {
   const status = info.status
   const endedAt = FINISHED.has(status)
@@ -737,7 +740,10 @@ function bgAgentOf(info: AgentInfo, old: BgAgent | undefined, now: number): BgAg
   }
 }
 
-/** Reads the session's agents and keeps the ones the engine has since dropped. */
+/**
+ * Reads the session's agents and keeps the ones the engine has since dropped. The engine drops a
+ * teammate as it ends, so one dropped before it was seen to finish is taken as ended then.
+ */
 async function refreshAgents($: EngineInterface): Promise<void> {
   const list = await $.agent.list()
   const now = await $.clock.now()
@@ -749,6 +755,13 @@ async function refreshAgents($: EngineInterface): Promise<void> {
       const fresh = bgAgentOf(info, old, now)
       if (old === undefined || JSON.stringify(old) !== JSON.stringify(fresh)) {
         byId.set(info.id, fresh)
+        isChanged = true
+      }
+    }
+    const listed = new Set(list.map(info => info.id))
+    for (const a of byId.values()) {
+      if (!listed.has(a.id) && !isFinished(a)) {
+        byId.set(a.id, { ...a, status: 'completed', endedAt: now })
         isChanged = true
       }
     }
@@ -787,7 +800,7 @@ function costDays(costs: Readonly<Record<string, number>>): Record<string, DayUs
 }
 
 function runningCount(agents: readonly BgAgent[], background: Background): number {
-  return agents.filter(a => !isFinished(a)).length + background.tasks.filter(isTaskRunning).length
+  return agents.filter(a => AT_WORK.has(a.status)).length + background.tasks.filter(isTaskRunning).length
 }
 
 // Shells, monitors, workflows and wake-ups are tracked from the tool calls that start

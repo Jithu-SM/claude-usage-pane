@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.5] - 2026-12-21
+
+### Fixed
+
+- **Teammates could show as running forever.** The engine drops a teammate from its agent list as it ends. If that happened between two of the pane's 5-second checks, it stayed "running" for the rest of the session: in the Background section, the minimized pane and the chip's ⟳ count. An agent dropped before it was seen to finish is now marked done then. Idle teammates, which wait for a message, no longer count as running.
+
 ## [1.7.4] - 2026-12-21
 
 ### Fixed
@@ -306,6 +312,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.5]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.1...v1.7.2
