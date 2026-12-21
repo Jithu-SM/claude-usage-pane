@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.27] - 2026-12-21
+
+### Fixed
+
+- **The status line could cut your command's last rows.** In fullscreen, the status line gets fewer rows while a task list or a notice needs them. Your status line command's output is shown whole while it's passed on unchanged. Once the mod added its figures, the output was cut to the rows left, so its last rows disappeared. When the output is taller than the rows it has, the mod now leaves it as it is.
+
 ## [1.7.26] - 2026-12-21
 
 ### Fixed
@@ -438,6 +444,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.27]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.26...v1.7.27
 [1.7.26]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.25...v1.7.26
 [1.7.25]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.24...v1.7.25
 [1.7.24]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.23...v1.7.24

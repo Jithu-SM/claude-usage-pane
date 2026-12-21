@@ -2726,6 +2726,10 @@ test('status line figures, widths and rows', async () => {
   expect(visibleWidth('\u001b]8;;https://example.com\u0007link\u001b]8;;\u0007')).toBe(4)
   // No room anywhere: the output as it was.
   expect(withCommandOutput('x'.repeat(30), base, 30, 1)).toBeNull()
+  // Three rows where only two fit (fullscreen with a task list): left as it was, so none is cut.
+  expect(withCommandOutput('main\n~/code/shop\nnode 22', base, 120, 2)).toBeNull()
+  // Rows that fit: the figures go on the last one.
+  expect(withCommandOutput('main\n~/code/shop', base, 120, 2)).toContain('~/code/shop · ')
 })
 
 // The CSV export.

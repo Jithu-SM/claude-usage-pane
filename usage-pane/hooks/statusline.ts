@@ -112,6 +112,9 @@ export function ownLine(input: StatusInput, columns: number): StatusPart[] | nul
  */
 export function withCommandOutput(text: string, input: StatusInput, columns: number, maxRows: number): string | null {
   const rows = text.replace(/\n+$/, '').split('\n')
+  // Output taller than the rows it has is shown whole only while it's passed on unchanged:
+  // rewritten, it's cut to them, and the command's last rows would go.
+  if (rows.length > maxRows) return null
   const last = rows.at(-1) ?? ''
   const separator = ' · '
   const after = fittingForm(input, ['medium', 'short'], columns - MARGIN - visibleWidth(last) - separator.length)
