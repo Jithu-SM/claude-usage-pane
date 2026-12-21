@@ -119,10 +119,20 @@ export type Forecast = {
   atReset: number | null
 }
 
-/** Where a plan limit is heading at this pace; null with no pace yet, or once it is used up. */
+/** The window a reading belongs to has reset since: its figure is out of date until the next reading. */
+export function hasReset(limit: Limit, now: number): boolean {
+  const resetsAt = timeOf(limit.resetsAt)
+
+  return resetsAt !== null && resetsAt <= now
+}
+
+/**
+ * Where a plan limit is heading at this pace; null with no pace yet, once it is used up, or once
+ * its window has reset.
+ */
 export function forecastOf(limit: Limit, track: LimitTrack | undefined, now: number): Forecast | null {
   const percent = limit.percentUsed
-  if (percent >= 100) return null
+  if (percent >= 100 || hasReset(limit, now)) return null
   const pace = paceOf(limit, track, now)
   if (pace === null) return null
   const resetsAt = timeOf(limit.resetsAt)

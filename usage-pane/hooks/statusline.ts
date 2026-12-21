@@ -33,21 +33,25 @@ export function statusParts(input: StatusInput, form: StatusForm): StatusPart[] 
   ]
 
   const fiveHour = limits.find(l => l.kind === 'five_hour')
-  if (fiveHour !== undefined) {
+  const resetsAt = fiveHour?.resetsAt != null ? Date.parse(fiveHour.resetsAt) : NaN
+  if (fiveHour !== undefined && Number.isFinite(resetsAt) && resetsAt <= now) {
+    // The window has reset since the reading: its figure is out of date until the next reply.
+    parts.push({ label: form === 'long' ? '5h limit ' : '5h ', figure: 'reset', tone: undefined })
+  } else if (fiveHour !== undefined) {
     const percent = Math.round(fiveHour.percentUsed)
     parts.push({
       label: form === 'long' ? '5h limit ' : '5h ',
       figure: `${percent}%`,
       tone: toneOf(percent, limitWarn.amber, limitWarn.red),
     })
-    const resetsAt = fiveHour.resetsAt !== null ? Date.parse(fiveHour.resetsAt) : NaN
     if (form !== 'short' && Number.isFinite(resetsAt) && resetsAt > now) {
       parts.push({ label: form === 'long' ? 'resets in ' : '', figure: duration(resetsAt - now), tone: undefined })
     }
   }
 
   const week = limits.find(l => l.kind === 'seven_day')
-  if (week !== undefined) {
+  const weekResetsAt = week?.resetsAt != null ? Date.parse(week.resetsAt) : NaN
+  if (week !== undefined && !(Number.isFinite(weekResetsAt) && weekResetsAt <= now)) {
     const percent = Math.round(week.percentUsed)
     const tone = toneOf(percent, limitWarn.amber, limitWarn.red)
     if (tone !== undefined) parts.push({ label: form === 'long' ? 'week ' : 'wk ', figure: `${percent}%`, tone })

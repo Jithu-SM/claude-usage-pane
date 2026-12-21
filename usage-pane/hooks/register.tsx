@@ -76,7 +76,7 @@ import {
 import { CHARS_PER_TOKEN, PATH_TOOLS, callsOf, contentsOf, fitLabel, shortPath, targetOf, toolName } from './contents'
 import { callTokens, compacted, emptyTally, rankedTally, withAgentCall, withCall } from './sessiontools'
 import { notSentReason, systemNotifyCommand, type Platform } from './notify'
-import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
+import { aboutDuration, forecastOf, forecastText, forecastTone, hasReset, trackReading } from './forecast'
 import {
   amountText,
   BUDGET_STEPS,
@@ -2668,7 +2668,10 @@ export const register: Register = on => {
     const display = await read($, displayAtom)
     const contextTone: Tone = contextToneOf(percent, compactPercent, display.contextWarn)
     const accent: Color = contextTone ?? 'claude'
-    const limitTones = limits.map(l => toneOf(l.percentUsed, display.limitWarn.amber, display.limitWarn.red))
+    // A figure from a window that has since reset is out of date: no warning colour for it.
+    const limitTones = limits.map(l =>
+      hasReset(l, now) ? undefined : toneOf(l.percentUsed, display.limitWarn.amber, display.limitWarn.red),
+    )
     const forecasts = limits.map(l => forecastOf(l, limitTracks[l.kind], now))
 
     // Bars are drawn with line characters, which a screen reader can't use: the figure beside
@@ -2739,7 +2742,7 @@ export const register: Register = on => {
 
             return (
               <Text key={l.kind} tabular>
-                <Text dimColor>{`${limitLabel(l.kind)} ${l.percentUsed}%`}</Text>
+                <Text dimColor>{`${limitLabel(l.kind)} ${hasReset(l, now) ? 'reset' : `${l.percentUsed}%`}`}</Text>
                 {forecast !== null && forecast.fullIn !== null ? (
                   <Text color={forecastTone(forecast)}>{` · runs out in ~${aboutDuration(forecast.fullIn)}`}</Text>
                 ) : null}
@@ -3562,7 +3565,12 @@ export const register: Register = on => {
             const tone = limitTones[i]
             const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
             const forecast = forecasts[i] ?? null
-            const resetText = Number.isFinite(resetsIn) && resetsIn > 0 ? `resets in ${duration(resetsIn)}` : null
+            const resetText =
+              Number.isFinite(resetsIn) && resetsIn > 0
+                ? `resets in ${duration(resetsIn)}`
+                : hasReset(l, now)
+                  ? `reset at ${clockTime(now + resetsIn)} · updates with your next reply`
+                  : null
             const onPace =
               forecast !== null && forecast.atReset !== null ? `on pace for about ${forecast.atReset}%` : null
 

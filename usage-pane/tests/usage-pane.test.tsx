@@ -2692,9 +2692,17 @@ test('status line figures, widths and rows', async () => {
   // Near auto-compact (92% here): amber 15 points before it, red 5.
   expect(statusParts({ ...base, fill: { ...fill, percent: 80 } }, 'short')[0]?.tone).toBe('warning')
   expect(statusParts({ ...base, fill: { ...fill, percent: 88 } }, 'short')[0]?.tone).toBe('error')
-  // A reset already past, or not given, has no countdown.
-  const past = [{ kind: 'five_hour', percentUsed: 10, resetsAt: new Date(0).toISOString() }]
-  expect(statusParts({ ...base, limits: past, now: 1_000 }, 'long').map(p => p.figure)).toEqual(['42%', '10%'])
+  // A reset already past says so, with no countdown and no old figure; one not given has no countdown.
+  const past = [
+    { kind: 'five_hour', percentUsed: 95, resetsAt: new Date(0).toISOString() },
+    { kind: 'seven_day', percentUsed: 95, resetsAt: new Date(0).toISOString() },
+  ]
+  expect(statusParts({ ...base, limits: past, now: 1_000 }, 'long')).toEqual([
+    { label: 'Context ', figure: '42%', tone: undefined },
+    { label: '5h limit ', figure: 'reset', tone: undefined },
+  ])
+  const unknown = [{ kind: 'five_hour', percentUsed: 10, resetsAt: null }]
+  expect(statusParts({ ...base, limits: unknown, now: 1_000 }, 'long').map(p => p.figure)).toEqual(['42%', '10%'])
 
   // Styles and links take no columns.
   expect(visibleWidth('\u001b[1;32mmain\u001b[0m')).toBe(4)
@@ -3303,4 +3311,34 @@ test('after a gap in readings, the pace runs from the last reading, not from an 
   const weekly = (percent: number) => ({ kind: 'seven_day', percentUsed: percent, resetsAt: '2026-12-26T00:00:00.000Z' })
   const week = forecastOf(weekly(50), track([[48 * HOUR, 10], [0, 50]], weekly), now)
   expect(week?.fullIn).toBe(60 * HOUR)
+})
+
+test('once a limit has reset, the old figure has no forecast and says it reset', async ($, on) => {
+  const { clock } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 40 * MINUTE
+  await $.session.measure(limitReading(60, resetsAt))
+  await clock.advance(20 * MINUTE)
+  await $.session.measure(limitReading(85, resetsAt))
+  const mount = (placement: 'dock' | 'widget' = 'dock') =>
+    $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps(placement) } as never)
+  let ui = await mount()
+  expect((await ui.find({ key: 'limits' }))?.text).toContain('runs out in about')
+  await ui.unmount()
+
+  // No reply since the window reset at the 40-minute mark.
+  await clock.advance(30 * MINUTE)
+  ui = await mount()
+  const text = (await ui.find({ key: 'limits' }))?.text ?? ''
+  expect(text).not.toContain('runs out')
+  expect(text).toContain('reset at ')
+  expect(text).toContain('updates with your next reply')
+  await ui.unmount()
+  ui = await mount('widget')
+  const glance = JSON.stringify(await ui.drawn())
+  expect(glance).toContain('5-hour reset')
+  expect(glance).not.toContain('runs out')
+  await ui.unmount()
+  const track = { resetsAt, samples: [{ at: resetsAt - 60 * MINUTE, percent: 70 }], forecastAlerted: false }
+  expect(forecastOf({ kind: 'five_hour', percentUsed: 85, resetsAt: new Date(resetsAt).toISOString() }, track, resetsAt)).toBeNull()
 })

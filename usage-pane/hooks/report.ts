@@ -157,6 +157,7 @@ function limitLine(limit: Limit, track: LimitTrack | undefined, now: number): st
   const parts = [`${limit.percentUsed}%`]
   const resetsAt = limit.resetsAt !== null ? Date.parse(limit.resetsAt) : Number.NaN
   if (Number.isFinite(resetsAt) && resetsAt > now) parts.push(`resets ${whenAt(resetsAt, now)}`)
+  if (Number.isFinite(resetsAt) && resetsAt <= now) parts.push(`then it reset ${whenAt(resetsAt, now)}, not read since`)
   const forecast = forecastOf(limit, track, now)
   if (forecast !== null && forecast.fullIn !== null) {
     parts.push(`at this pace it runs out in about ${aboutDuration(forecast.fullIn)}`)

@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.3] - 2026-12-21
+
+### Fixed
+
+- **Forecast after a reset.** Once a limit's reset time had passed, the pane, the minimized pane and the report kept forecasting from the old window, for example "runs out in about 1h 50m" for a window that was already over. Until the next reply brings a new reading, the row now says when it reset, with no forecast and no warning colour. The minimized pane says "5-hour reset", the status line `5h reset`, and the report "then it reset".
+
 ## [1.7.2] - 2026-12-21
 
 ### Fixed
@@ -294,6 +300,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.3]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.6.0...v1.7.0
