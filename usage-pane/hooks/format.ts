@@ -1,13 +1,29 @@
 import type { BgTask, WarnLevels } from '../types'
 
-/** 88223 -> "88.2k", 400000 -> "400k", 1000000 -> "1M". */
+const UNITS: readonly [number, string][] = [
+  [1_000_000, 'M'],
+  [1_000, 'k'],
+  [1, ''],
+]
+
+/** 88223 -> "88.2k", 400000 -> "400k", 999600 -> "1M". */
 export function compact(n: number): string {
   const abs = Math.abs(n)
-  const [value, unit] =
-    abs >= 1_000_000 ? [n / 1_000_000, 'M'] : abs >= 1_000 ? [n / 1_000, 'k'] : [n, '']
-  const digits = unit === '' || Math.abs(value) >= 100 ? 0 : 1
+  let at = abs >= 1_000_000 ? 0 : abs >= 1_000 ? 1 : 2
+  const shown = (index: number) => {
+    const [size, unit] = UNITS[index] ?? [1, '']
+    const value = n / size
 
-  return `${value.toFixed(digits).replace(/\.0$/, '')}${unit}`
+    return value.toFixed(unit === '' || Math.abs(value) >= 100 ? 0 : 1)
+  }
+  let text = shown(at)
+  // Rounded up to 1000 of a unit, it's one of the next: "1M", not "1000k".
+  if (at > 0 && Math.abs(Number(text)) >= 1000) {
+    at = at - 1
+    text = shown(at)
+  }
+
+  return `${text.replace(/\.0$/, '')}${UNITS[at]?.[1] ?? ''}`
 }
 
 /** 42_000 -> "42s", 192_000 -> "3m 12s", 12_600_000 -> "3h 30m", 194_400_000 -> "2d 6h". */
@@ -24,7 +40,7 @@ export function duration(ms: number): string {
 
 /** "$0.04", "$3.20", "$120" */
 export function usd(n: number): string {
-  return n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`
+  return Math.round(n * 100) >= 10_000 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`
 }
 
 /** "200000" -> "200k", "auto" -> "Auto". */

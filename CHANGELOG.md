@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.12] - 2026-12-21
+
+### Fixed
+
+- **Figures rounded up past their unit.** Token counts from 999,500 to 999,999 showed as "1000k", not "1M", and costs just under $100 as "$100.00". Forecast times of 23h 58m read "24h", not "1d". The figures are now rounded before the unit is chosen.
+
 ## [1.7.11] - 2026-12-21
 
 ### Fixed
@@ -348,6 +354,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.12]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.8...v1.7.9

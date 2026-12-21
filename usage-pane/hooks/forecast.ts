@@ -151,16 +151,19 @@ export function forecastOf(limit: Limit, track: LimitTrack | undefined, now: num
 export function aboutDuration(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / MINUTE))
   if (minutes < 60) return `${minutes}m`
-  if (minutes < 24 * 60) {
-    const hours = Math.floor(minutes / 60)
-    const rest = Math.round((minutes % 60) / 5) * 5
+  // Rounded first, so 23h 58m is "1d" rather than "24h".
+  const fives = Math.round(minutes / 5) * 5
+  if (fives < 24 * 60) {
+    const hours = Math.floor(fives / 60)
+    const rest = fives % 60
 
-    return rest === 0 ? `${hours}h` : rest === 60 ? `${hours + 1}h` : `${hours}h ${rest}m`
+    return rest === 0 ? `${hours}h` : `${hours}h ${rest}m`
   }
-  const days = Math.floor(minutes / (24 * 60))
-  const hours = Math.round((minutes % (24 * 60)) / 60)
+  const allHours = Math.round(minutes / 60)
+  const days = Math.floor(allHours / 24)
+  const hours = allHours % 24
 
-  return hours === 0 ? `${days}d` : hours === 24 ? `${days + 1}d` : `${days}d ${hours}h`
+  return hours === 0 ? `${days}d` : `${days}d ${hours}h`
 }
 
 /** "At this pace you'll hit the 5-hour limit in about 1h 20m", or where it will stand at the reset. */

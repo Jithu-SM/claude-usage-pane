@@ -3,7 +3,7 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 import { fitLabel, targetOf, toolName } from '../hooks/contents'
-import { dayKey, modelLabel, snippet } from '../hooks/format'
+import { compact, dayKey, modelLabel, snippet, usd } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
@@ -11,7 +11,7 @@ import { statusParts, visibleWidth, withCommandOutput } from '../hooks/statuslin
 import { csvField, csvText, exportFileName, historyRows } from '../hooks/csv'
 import { bigPromptOf, draftChars, draftWarning, mentionsIn, tokensOfChars } from '../hooks/bigprompt'
 import { TARGETS_KEPT, callTokens, compacted, emptyTally, withAgentCall, withCall } from '../hooks/sessiontools'
-import { forecastOf, trackReading } from '../hooks/forecast'
+import { aboutDuration, forecastOf, trackReading } from '../hooks/forecast'
 import { fileUrl, reportFileName, reportText, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -3574,4 +3574,19 @@ test('model names, with and without a date or a minor version', () => {
   expect(modelLabel('gpt-oss')).toBe('gpt-oss')
   // The same model with and without its date is one row.
   expect(agentModelName({ model: 'claude-sonnet-4-20250514', models: [] } as never)).toBe(agentModelName({ model: 'claude-sonnet-4', models: [] } as never))
+})
+
+test('figures rounded up into the next unit', () => {
+  expect([compact(0), compact(999), compact(999.6), compact(88_223), compact(99_960), compact(400_000)]).toEqual([
+    '0', '999', '1k', '88.2k', '100k', '400k',
+  ])
+  expect([compact(999_499), compact(999_600), compact(-999_600), compact(1_000_000), compact(1_250_000)]).toEqual([
+    '999k', '1M', '-1M', '1M', '1.3M',
+  ])
+  expect([usd(0.04), usd(99.99), usd(99.996), usd(120.4)]).toEqual(['$0.04', '$99.99', '$100', '$120'])
+  const MIN = 60_000
+  expect([aboutDuration(20 * MIN), aboutDuration(118 * MIN), aboutDuration(1412 * MIN), aboutDuration(1438 * MIN)]).toEqual([
+    '20m', '2h', '23h 30m', '1d',
+  ])
+  expect([aboutDuration(53 * 60 * MIN), aboutDuration((71 * 60 + 40) * MIN)]).toEqual(['2d 5h', '3d'])
 })
