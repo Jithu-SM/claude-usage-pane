@@ -4054,3 +4054,28 @@ test('a pane you closed stays closed when the mod reloads; one you opened comes 
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
   expect(panes.opens).toBe(3)
 })
+
+test('an end-of-reply event without its task or wake-up lists leaves what is tracked alone', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const call = (tool: string, input: object) => $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
+  await call('Bash', { command: 'npm run dev', description: 'dev server', run_in_background: true })
+  await call('ScheduleWakeup', { delaySeconds: 240, reason: 'Check the CI run' })
+  const section = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'background' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  await $.classic.Stop({ stop_hook_active: false } as never)
+  let text = await section()
+  expect(text).toContain('1 running')
+  expect(text).toContain('Check the CI run')
+
+  // With only the task list, the wake-ups stay; with an empty one, the shell has finished.
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)
+  text = await section()
+  expect(text).not.toContain('1 running')
+  expect(text).toContain('Check the CI run')
+})

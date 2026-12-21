@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.34] - 2026-12-21
+
+### Fixed
+
+- **A reply's end without its lists could clear the Background section.** At the end of each reply, the pane checks its background tasks and wake-ups against the lists the engine sends. If the event left either list out, as an older or different host might, the pane took that as empty. It then marked every running task finished and dropped every wake-up. A list the event leaves out now changes nothing.
+
 ## [1.7.33] - 2026-12-21
 
 ### Fixed
@@ -480,6 +486,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.34]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.33...v1.7.34
 [1.7.33]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.32...v1.7.33
 [1.7.32]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.31...v1.7.32
 [1.7.31]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.30...v1.7.31

@@ -2432,6 +2432,10 @@ export const register: Register = on => {
     const result = await next(e)
     await quietly(async () => {
       const now = await $.clock.now()
+      // A list the event leaves out says nothing: what's tracked stays as it is.
+      const hasTasks = Array.isArray(e.background_tasks)
+      const hasCrons = Array.isArray(e.session_crons)
+      if (!hasTasks && !hasCrons) return
       const inFlight = (e.background_tasks ?? []).filter(t => t.type !== 'subagent')
       const ids = new Set(inFlight.map(t => t.id))
       await update($, backgroundAtom, b => {
@@ -2449,9 +2453,9 @@ export const register: Register = on => {
             endedAt: null,
             expiresAt: null,
           }))
-        const tasks = b.tasks.map(t =>
-          isTaskRunning(t) && !ids.has(t.id) ? { ...t, status: 'completed', endedAt: now } : t,
-        )
+        const tasks = hasTasks
+          ? b.tasks.map(t => (isTaskRunning(t) && !ids.has(t.id) ? { ...t, status: 'completed', endedAt: now } : t))
+          : b.tasks
         const claimed = new Set<string>()
         const crons = e.session_crons ?? []
         const wakeups: Wakeup[] = crons.map(c => {
@@ -2476,7 +2480,7 @@ export const register: Register = on => {
           }
         })
 
-        return { tasks: [...added, ...tasks].slice(0, TASKS_KEPT), wakeups }
+        return { tasks: [...added, ...tasks].slice(0, TASKS_KEPT), wakeups: hasCrons ? wakeups : b.wakeups }
       })
     })
 
