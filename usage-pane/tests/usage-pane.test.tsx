@@ -3845,3 +3845,42 @@ test('two checks at once raise each alert once', async ($, on) => {
   expect(toasts.filter(t => t.includes('Context 85% full')).length).toBe(1)
   expect(toasts.filter(t => t.includes('5-hour limit 95% used')).length).toBe(1)
 })
+
+test('a plan-limit alert is raised by one session per window, not in every open session', async ($, on) => {
+  const { clock, toasts, stored } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = Math.round((clock.now() + 2 * 3_600_000) / 60_000) * 60_000
+  // Another session already raised the 90% alert for this window.
+  stored.set('limitAlerts', [`limit|five_hour|${resetsAt}|90`])
+  await $.session.measure(measuredWith(88_223, 93, resetsAt))
+  expect(toasts.some(t => t.includes('5-hour limit 93% used'))).toBe(false)
+
+  // The next window: this session is first.
+  const next = resetsAt + 5 * 3_600_000
+  await $.session.measure(measuredWith(88_223, 10, next))
+  await $.session.measure(measuredWith(88_223, 94, next))
+  expect(toasts.filter(t => t.includes('5-hour limit 94% used')).length).toBe(1)
+  expect(stored.get('limitAlerts')).toEqual([`limit|five_hour|${resetsAt}|90`, `limit|five_hour|${next}|90`])
+})
+
+test('a forecast alert is raised by one session per window', async ($, on) => {
+  const { clock, toasts, stored } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const reading = (percent: number, resetsAt: number) => measuredWith(88_223, percent, resetsAt)
+  // 70% to 80% in ten minutes: about 20 minutes left. Another session already raised it.
+  const resetsAt = Math.round((clock.now() + 120 * 60_000) / 60_000) * 60_000
+  stored.set('limitAlerts', [`forecast|five_hour|${resetsAt}|60`])
+  await $.session.measure(reading(70, resetsAt))
+  await clock.advance(10 * 60_000)
+  await $.session.measure(reading(80, resetsAt))
+  expect(toasts.some(t => t.includes("you'll hit the 5-hour limit"))).toBe(false)
+
+  // The next window, with the same pace: this session is first, and says it.
+  const next = resetsAt + 5 * 3_600_000
+  await clock.advance(5 * 3_600_000 - 15 * 60_000)
+  await $.session.measure(reading(70, next))
+  await clock.advance(10 * 60_000)
+  await $.session.measure(reading(80, next))
+  expect(toasts.filter(t => t.includes("you'll hit the 5-hour limit")).length).toBe(1)
+  expect(stored.get('limitAlerts')).toContain(`forecast|five_hour|${next}|60`)
+})

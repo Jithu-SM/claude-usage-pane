@@ -287,6 +287,8 @@ const budgetsAtom = atom({ plugin: 'usage-pane', key: 'budgets' } as const, DEFA
 })
 /** The `$.store` key of the budget alerts already raised this day and week, by any session. */
 const BUDGET_ALERTS_KEY = 'budgetAlerts'
+/** The `$.store` key of the plan-limit and forecast alerts already raised, by any session, per window. */
+const LIMIT_ALERTS_KEY = 'limitAlerts'
 /** The `$.store` key every session adds its usage to. */
 const HISTORY_KEY = 'history'
 /** The `$.store` key every session adds its usage by model to (from v0.16.0). */
@@ -1207,6 +1209,37 @@ async function checkContext($: EngineInterface, fill: Fill): Promise<void> {
   }
 }
 
+/**
+ * Claims a plan-limit or forecast alert for one window, across sessions: true for the first
+ * session to claim it, false where another already raised it. Its key is `alert|kind|window|level`.
+ */
+async function claimLimitAlert($: EngineInterface, key: string): Promise<boolean> {
+  try {
+    const now = await $.clock.now()
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const held = await $.store.get(LIMIT_ALERTS_KEY, { isVersioned: true })
+      const list = Array.isArray(held.value) ? held.value.filter((k): k is string => typeof k === 'string') : []
+      if (list.includes(key)) return false
+      // Windows more than 8 days past can't come round again.
+      const kept = list.filter(k => Number(k.split('|')[2]) > now - 8 * 24 * 60 * 60_000)
+      const { isSet } = await $.store.set(LIMIT_ALERTS_KEY, [...kept, key], { ifVersion: held.version })
+      if (isSet) return true
+    }
+
+    return false
+  } catch {
+    // No store to share it through: this session says it.
+    return true
+  }
+}
+
+/** The window a limit's alert belongs to, by when it resets, to the minute; null when that isn't known. */
+function windowKey(l: Limit): number | null {
+  const at = l.resetsAt !== null ? Date.parse(l.resetsAt) : Number.NaN
+
+  return Number.isFinite(at) ? Math.round(at / 60_000) * 60_000 : null
+}
+
 async function checkLimits($: EngineInterface, limits: readonly Limit[]): Promise<void> {
   const threshold = (await read($, alertSettingsAtom)).limit
   if (threshold === null || limits.length === 0) return
@@ -1231,6 +1264,9 @@ async function checkLimits($: EngineInterface, limits: readonly Limit[]): Promis
   const now = await $.clock.now()
   const tracks = await read($, limitTracksAtom)
   for (const l of crossed) {
+    // Raised once per window, by whichever session reads it first.
+    const window = windowKey(l)
+    if (window !== null && !(await claimLimitAlert($, `limit|${l.kind}|${window}|${threshold}`))) continue
     const resetsIn = l.resetsAt !== null ? Date.parse(l.resetsAt) - now : Number.NaN
     const forecast = forecastOf(l, tracks[l.kind], now)
     const tail = [
@@ -1288,6 +1324,8 @@ async function checkForecast($: EngineInterface, limits: readonly Limit[]): Prom
 
       return held.forecastAlerted && isClear ? { ...t, [l.kind]: { ...held, forecastAlerted: false } } : t
     })
+    const window = windowKey(l)
+    if (isNew && window !== null && !(await claimLimitAlert($, `forecast|${l.kind}|${window}|${within}`))) continue
     if (isNew && forecast !== null) {
       const resetsIn = forecast.resetsIn !== null ? ` · resets in ${aboutDuration(forecast.resetsIn)}` : ''
       await raiseAlert($, `${forecastText(l.kind, forecast) ?? ''}${resetsIn}`, forecastTone(forecast) ?? 'warning')

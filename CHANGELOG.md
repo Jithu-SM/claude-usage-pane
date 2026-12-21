@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.24] - 2026-12-21
+
+### Fixed
+
+- **Plan-limit and forecast alerts in every open session.** The plan limits are shared by all your sessions, but each open session raised its own alert when a limit passed the level or the forecast came due. With three sessions open, you got three alerts. Now the first session to see it claims the alert in the shared store, once per limit window, as budget alerts and reset reminders already were.
+
 ## [1.7.23] - 2026-12-21
 
 ### Fixed
@@ -420,6 +426,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.24]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.23...v1.7.24
 [1.7.23]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.22...v1.7.23
 [1.7.22]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.21...v1.7.22
 [1.7.21]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.20...v1.7.21
