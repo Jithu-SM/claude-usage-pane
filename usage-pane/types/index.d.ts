@@ -22,8 +22,11 @@ export type Limit = { kind: string; percentUsed: number; resetsAt: string | null
 export type LimitTrack = {
   /** When the window resets, in ms; a reset that moves means a new window. */
   resetsAt: number | null
-  /** Each time the share used moved, oldest first. */
-  samples: { at: number; percent: number }[]
+  /**
+   * Each time the share used moved, oldest first: when it moved there, and when this session
+   * last read that figure (absent in readings kept before v1.7.2: take it as `at`).
+   */
+  samples: { at: number; percent: number; seen?: number }[]
   /** The forecast alert has fired for this window. */
   forecastAlerted: boolean
 }

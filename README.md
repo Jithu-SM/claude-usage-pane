@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.1. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.2. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -42,6 +42,7 @@ What's happening in this session, on one screen:
   - Otherwise the reset line ends with roughly where you'll be, for example "on pace for about 64%".
   - For the 5-hour limit, "this pace" is how fast it rose over the last hour. Until a session has watched long enough, it's the average since the window opened.
   - For a weekly limit, it's the average since the week opened, which takes in nights and days off. Once a session has watched a full day, it's the rise over that day. A busy hour doesn't count as the week's pace, and there's no forecast in the week's first day.
+  - A session only reads the limits when it gets a reply. When it hasn't for a while, for example while you worked in another session, the pace runs from its last reading, so the rise it missed is spread over the whole gap.
 - **Budget:** appears once you set a budget on the Settings tab. Each budget gets a bar and how much is used and left, for example "$6.20 of $10 · $3.80 left". A weekly budget also says when it resets.
   - The figures count every session and project, from the usage history. Other open sessions add theirs within a minute.
   - Bars turn amber at 80% and red at 100%.

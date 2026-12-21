@@ -30,10 +30,14 @@ function timeOf(iso: string | null): number | null {
   return Number.isFinite(t) ? t : null
 }
 
+/** When this session last read a sample's figure. */
+const seenAt = (s: LimitTrack['samples'][number]) => s.seen ?? s.at
+
 /**
- * Adds a limit reading to its window's track: a reading only when the figure moved, and only
- * the readings the pace looks at (those inside the look back, and the last one before it).
- * A figure that drops, or a reset time that moves, starts a new window.
+ * Adds a limit reading to its window's track: a new sample only when the figure moved, else
+ * the time the last one was seen again. It keeps only the readings the pace looks at (those
+ * inside the look back, and the last one before it). A figure that drops, or a reset time
+ * that moves, starts a new window.
  */
 export function trackReading(track: LimitTrack | undefined, limit: Limit, now: number): LimitTrack {
   const resetsAt = timeOf(limit.resetsAt)
@@ -46,10 +50,11 @@ export function trackReading(track: LimitTrack | undefined, limit: Limit, now: n
   const base: LimitTrack = isNewWindow
     ? { resetsAt, samples: [], forecastAlerted: false }
     : { ...track, resetsAt: resetsAt ?? track.resetsAt }
+  const previous = base.samples.at(-1)
   const samples =
-    base.samples.at(-1)?.percent === limit.percentUsed
-      ? base.samples
-      : [...base.samples, { at: now, percent: limit.percentUsed }]
+    previous?.percent === limit.percentUsed
+      ? [...base.samples.slice(0, -1), { ...previous, seen: now }]
+      : [...base.samples, { at: now, percent: limit.percentUsed, seen: now }]
 
   const from = now - lookbackOf(limit.kind)
   const firstInside = samples.findIndex(s => s.at >= from)
@@ -67,6 +72,10 @@ export function trackReading(track: LimitTrack | undefined, limit: Limit, now: n
  * A weekly limit: use comes in bursts, with nights and days off between, so a busy hour says
  * little about the week. Its pace is the rise over the last full day, where this session watched
  * one, else the average since the week opened, once it has run a day.
+ *
+ * A session reads the figures only with its own replies. After a gap (it sat idle while another
+ * session used the limit), the rise it missed could have come any time since its last reading,
+ * so the pace runs from that reading rather than packing the rise into the look back.
  */
 function paceOf(limit: Limit, track: LimitTrack | undefined, now: number): number | null {
   const weekly = isWeekly(limit.kind)
@@ -77,8 +86,14 @@ function paceOf(limit: Limit, track: LimitTrack | undefined, now: number): numbe
   if (first !== undefined && latest !== undefined) {
     const from = now - lookback
     const before = samples.filter(s => s.at <= from).at(-1)
-    // What the figure stood at when the look back began, or when this session first saw it.
-    const anchor = before !== undefined ? { at: from, percent: before.percent } : first
+    // What the figure stood at when the look back began, where a reading since confirms it;
+    // else the last reading before then, or the first this session saw.
+    const anchor =
+      before === undefined
+        ? first
+        : seenAt(before) >= from
+          ? { at: from, percent: before.percent }
+          : { at: seenAt(before), percent: before.percent }
     const span = now - anchor.at
     const rise = Math.max(0, latest.percent - anchor.percent)
     if (weekly ? before !== undefined : span >= lookback / 2 || (span >= MIN_SPAN && rise >= 2)) {

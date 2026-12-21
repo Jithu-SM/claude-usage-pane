@@ -3256,8 +3256,11 @@ test("a weekly limit's pace is the week so far, or a full day watched, never a b
   // A per-model weekly limit is a weekly limit too.
   expect(watched('seven_day_opus', [[1 / 3, 5], [0, 7]])?.atReset).toBe(27)
 
-  // A full day watched: 10 points in the last 24 hours, so about 52 more by the reset.
-  expect(watched('seven_day', [[30, 2], [20, 5], [0, 12]])?.atReset).toBe(64)
+  // A full day watched: still 2% when read 23 hours ago, then 10 points in the last day, so
+  // about 52 more by the reset.
+  expect(watched('seven_day', [[30, 2], [23, 2], [20, 5], [0, 12]])?.atReset).toBe(64)
+  // Last read at 2% 30 hours ago: the rise could have begun any time since, so 10 points in 30 hours.
+  expect(watched('seven_day', [[30, 2], [20, 5], [0, 12]])?.atReset).toBe(53)
 
   // Less than a day into the week, there's too little to go on.
   expect(watched('seven_day', [[1, 4], [0, 6]], new Date(now + 6.6 * 24 * HOUR).toISOString())).toBeNull()
@@ -3267,4 +3270,37 @@ test("a weekly limit's pace is the week so far, or a full day watched, never a b
   let track = trackReading(undefined, { ...fiveHour, percentUsed: 20 }, now - 10 * 60_000)
   track = trackReading(track, fiveHour, now)
   expect(forecastOf(fiveHour, track, now)?.fullIn).toBe(70 * 60_000)
+})
+
+// A session reads the limits only with its own replies, so it can miss a rise another session made.
+test('after a gap in readings, the pace runs from the last reading, not from an hour or a day ago', () => {
+  const HOUR = 3_600_000
+  const MIN = 60_000
+  const now = Date.parse('2026-12-21T15:00:00Z')
+  const fiveHour = (percent: number) => ({ kind: 'five_hour', percentUsed: percent, resetsAt: '2026-12-21T16:30:00.000Z' })
+  const track = (readings: [number, number][], limit: (p: number) => { kind: string; percentUsed: number; resetsAt: string }) => {
+    let t: ReturnType<typeof trackReading> | undefined
+    for (const [msAgo, percent] of readings) t = trackReading(t, limit(percent), now - msAgo)
+
+    return t
+  }
+
+  // Last read at 40% two hours ago, now 75%: 35 points in 2 hours, so 25 left lasts about 86 minutes.
+  const idle = forecastOf(fiveHour(75), track([[2 * HOUR, 40], [0, 75]], fiveHour), now)
+  expect(Math.round((idle?.fullIn ?? 0) / MIN)).toBe(86)
+  // Read again at 40% five minutes ago: the 35 points did come within the last hour.
+  const confirmed = forecastOf(fiveHour(75), track([[2 * HOUR, 40], [5 * MIN, 40], [0, 75]], fiveHour), now)
+  expect(Math.round((confirmed?.fullIn ?? 0) / MIN)).toBe(43)
+  // The figure read again is kept as when it was last seen, not as a new reading.
+  expect(track([[2 * HOUR, 40], [5 * MIN, 40]], fiveHour)?.samples).toEqual([
+    { at: now - 2 * HOUR, percent: 40, seen: now - 5 * MIN },
+  ])
+  // A reading kept before v1.7.2 has no seen time: it counts as seen when it moved there.
+  const old = { resetsAt: Date.parse('2026-12-21T16:30:00Z'), samples: [{ at: now - 2 * HOUR, percent: 40 }], forecastAlerted: false }
+  expect(Math.round((forecastOf(fiveHour(75), trackReading(old, fiveHour(75), now), now)?.fullIn ?? 0) / MIN)).toBe(86)
+
+  // Weekly: 10% on Monday, 50% on Wednesday is 20 points a day, so it runs out in 2½ days, not 1¼.
+  const weekly = (percent: number) => ({ kind: 'seven_day', percentUsed: percent, resetsAt: '2026-12-26T00:00:00.000Z' })
+  const week = forecastOf(weekly(50), track([[48 * HOUR, 10], [0, 50]], weekly), now)
+  expect(week?.fullIn).toBe(60 * HOUR)
 })

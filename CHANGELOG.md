@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.2] - 2026-12-21
+
+### Fixed
+
+- **Forecast after a gap ran out too soon.** A session reads the limits only when it gets a reply. When it had none for a while, for example while another session used the limit, the whole rise since its last reading was taken as the last hour's (or day's). 40% at 13:00 and 75% at 15:00 said "runs out in 43m" when the real pace gives about 86m, and could fire a false alert. The pace now runs from the last reading in that case. Each reading also keeps when the figure was last seen, so a rise that really came within the hour still counts as the last hour's.
+
 ## [1.7.1] - 2026-12-21
 
 ### Fixed
@@ -288,6 +294,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.2]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.5.0...v1.6.0
