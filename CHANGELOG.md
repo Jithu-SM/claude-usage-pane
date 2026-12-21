@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.1] - 2026-12-21
+
+### Fixed
+
+- **Weekly forecast ran out far too soon.** It took a busy stretch, such as 2 points in 10 minutes, as the pace for the rest of the week, as if you worked around the clock. A weekly limit's pace is now the average since the week opened, or the rise over the last full day once a session has watched one. There's no forecast in the week's first day. The 5-hour limit is unchanged.
+
 ## [1.7.0] - 2026-12-21
 
 ### Added
@@ -282,6 +288,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.4.0...v1.5.0

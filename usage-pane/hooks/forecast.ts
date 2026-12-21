@@ -5,19 +5,24 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-/** How long each plan window runs, where it's known: it opened this long before it resets. */
-const WINDOW_MS: Record<string, number> = { five_hour: 5 * HOUR, seven_day: 7 * DAY }
-/** How far back "this pace" looks for each window. */
-const LOOKBACK_MS: Record<string, number> = { five_hour: HOUR, seven_day: DAY }
-/** Readings this far apart, rising 2 points or more, already give a pace. */
+/** Readings this far apart, rising 2 points or more, already give a 5-hour pace. */
 const MIN_SPAN = 10 * MINUTE
-/** A window must have run this long before its average counts as a pace. */
+/** A 5-hour window must have run this long before its average counts as a pace. */
 const MIN_WINDOW_RUN = 15 * MINUTE
+
+/** The weekly limit, for all models or one (`seven_day`, `seven_day_opus`). */
+export const isWeekly = (kind: string) => kind === 'seven_day' || kind.startsWith('seven_day_')
+
+/** How long a plan window runs, where it's known: it opened this long before it resets. */
+function windowOf(kind: string): number | undefined {
+  return kind === 'five_hour' ? 5 * HOUR : isWeekly(kind) ? 7 * DAY : undefined
+}
 /** A reset time that moves further than this means a new window. */
 const RESET_DRIFT = 10 * MINUTE
 const SAMPLES_KEPT = 100
 
-const lookbackOf = (kind: string) => LOOKBACK_MS[kind] ?? HOUR
+/** How far back "this pace" looks: an hour, or a day for a weekly limit. */
+const lookbackOf = (kind: string) => (isWeekly(kind) ? DAY : HOUR)
 
 function timeOf(iso: string | null): number | null {
   const t = iso === null ? Number.NaN : Date.parse(iso)
@@ -54,10 +59,17 @@ export function trackReading(track: LimitTrack | undefined, limit: Limit, now: n
 }
 
 /**
- * Percentage points per millisecond "at this pace": the rise over the last hour (a day for the
- * weekly limit) once enough of it was watched, else the average since the window opened.
+ * Percentage points per millisecond "at this pace".
+ *
+ * The 5-hour limit: the rise over the last hour once enough of it was watched (or a quick rise
+ * of 2 points), else the average since the window opened.
+ *
+ * A weekly limit: use comes in bursts, with nights and days off between, so a busy hour says
+ * little about the week. Its pace is the rise over the last full day, where this session watched
+ * one, else the average since the week opened, once it has run a day.
  */
 function paceOf(limit: Limit, track: LimitTrack | undefined, now: number): number | null {
+  const weekly = isWeekly(limit.kind)
   const samples = track?.samples ?? []
   const first = samples[0]
   const latest = samples.at(-1)
@@ -69,14 +81,16 @@ function paceOf(limit: Limit, track: LimitTrack | undefined, now: number): numbe
     const anchor = before !== undefined ? { at: from, percent: before.percent } : first
     const span = now - anchor.at
     const rise = Math.max(0, latest.percent - anchor.percent)
-    if (span >= lookback / 2 || (span >= MIN_SPAN && rise >= 2)) return rise / span
+    if (weekly ? before !== undefined : span >= lookback / 2 || (span >= MIN_SPAN && rise >= 2)) {
+      return rise / span
+    }
   }
 
-  const windowMs = WINDOW_MS[limit.kind]
+  const windowMs = windowOf(limit.kind)
   const resetsAt = timeOf(limit.resetsAt)
   if (windowMs === undefined || resetsAt === null) return null
   const run = now - (resetsAt - windowMs)
-  if (run < MIN_WINDOW_RUN || run > windowMs) return null
+  if (run < (weekly ? DAY : MIN_WINDOW_RUN) || run > windowMs) return null
 
   return limit.percentUsed / run
 }

@@ -11,6 +11,7 @@ import { statusParts, visibleWidth, withCommandOutput } from '../hooks/statuslin
 import { csvField, csvText, exportFileName, historyRows } from '../hooks/csv'
 import { bigPromptOf, draftChars, draftWarning, mentionsIn, tokensOfChars } from '../hooks/bigprompt'
 import { TARGETS_KEPT, callTokens, compacted, emptyTally, withAgentCall, withCall } from '../hooks/sessiontools'
+import { forecastOf, trackReading } from '../hooks/forecast'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -3230,4 +3231,40 @@ test('the session tally: sizes, the cap on targets, and compactions', async () =
     ['b.ts', 0],
   ])
   expect(withAgentCall(c, 40).agents).toEqual({ calls: 1, tokens: 40 })
+})
+
+// The weekly forecast: a week that opened 1 day 20 hours ago and resets in 5 days 4 hours.
+test("a weekly limit's pace is the week so far, or a full day watched, never a busy hour", async () => {
+  const HOUR = 3_600_000
+  const now = Date.parse('2026-12-21T06:56:00Z')
+  const week = (kind: string, percent: number, resetsAt = '2026-12-26T11:00:00.000Z') => ({
+    kind,
+    percentUsed: percent,
+    resetsAt,
+  })
+  const watched = (kind: string, readings: [number, number][], resetsAt?: string) => {
+    let track: ReturnType<typeof trackReading> | undefined
+    for (const [hoursAgo, percent] of readings) track = trackReading(track, week(kind, percent, resetsAt), now - hoursAgo * HOUR)
+
+    return forecastOf(week(kind, readings.at(-1)?.[1] ?? 0, resetsAt), track, now)
+  }
+
+  // 7% in 44 hours: about 27% by the reset, however busy the last hour was.
+  expect(watched('seven_day', [[0, 7]])).toEqual({ fullIn: null, resetsIn: (124 * 60 + 4) * 60_000, atReset: 27 })
+  expect(watched('seven_day', [[1 / 3, 5], [0, 7]])?.atReset).toBe(27)
+  expect(watched('seven_day', [[6, 3], [2, 6], [0, 7]])?.atReset).toBe(27)
+  // A per-model weekly limit is a weekly limit too.
+  expect(watched('seven_day_opus', [[1 / 3, 5], [0, 7]])?.atReset).toBe(27)
+
+  // A full day watched: 10 points in the last 24 hours, so about 52 more by the reset.
+  expect(watched('seven_day', [[30, 2], [20, 5], [0, 12]])?.atReset).toBe(64)
+
+  // Less than a day into the week, there's too little to go on.
+  expect(watched('seven_day', [[1, 4], [0, 6]], new Date(now + 6.6 * 24 * HOUR).toISOString())).toBeNull()
+
+  // The 5-hour limit still takes a quick rise as its pace.
+  const fiveHour = { kind: 'five_hour', percentUsed: 30, resetsAt: new Date(now + 2 * HOUR).toISOString() }
+  let track = trackReading(undefined, { ...fiveHour, percentUsed: 20 }, now - 10 * 60_000)
+  track = trackReading(track, fiveHour, now)
+  expect(forecastOf(fiveHour, track, now)?.fullIn).toBe(70 * 60_000)
 })
