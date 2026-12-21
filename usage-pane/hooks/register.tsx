@@ -630,6 +630,11 @@ async function refreshAll($: EngineInterface): Promise<Fill> {
   await update($, costAtom, () => usage.cost?.usd ?? null)
   await update($, costGuessedAtom, () => usage.cost?.hasUnknownPrice === true)
   await update($, cacheAtom, () => cacheOf(usage))
+  // Read again each time: /model changes it without a new session.
+  await quietly(async () => {
+    const model = await $.session.model()
+    await update($, modelAtom, () => model)
+  })
 
   return fill
 }
@@ -1877,10 +1882,6 @@ export const register: Register = on => {
     // The history read first, so a new week's recap has last week in it.
     void syncHistory($, true).then(() => quietly(() => showWeeklyRecap($)))
     await quietly(() => refreshControls($))
-    await quietly(async () => {
-      const model = await $.session.model()
-      await update($, modelAtom, () => model)
-    })
 
     // Agents seen first here ran before this version counted them: the history has their cost.
     await quietly(async () => {
@@ -2500,6 +2501,8 @@ export const register: Register = on => {
     const result = await next(e)
     if (e.key === 'autoCompact' || e.key === 'autoCompactWindow') {
       await quietly(() => refreshControls($))
+      await quietly(() => refreshAll($))
+    } else if (e.key === 'model') {
       await quietly(() => refreshAll($))
     }
 

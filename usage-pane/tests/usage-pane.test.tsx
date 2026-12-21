@@ -214,6 +214,8 @@ function engine(
   runAnswer: { value: { exitCode: number; stderr: string } | 'missing' }
   /** Tools whose calls fail, answering with an error text in place of their record. */
   failing: Set<string>
+  /** What `$.session.model()` answers. */
+  model: { value: string }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -242,6 +244,7 @@ function engine(
   const cancelled: string[] = []
   const reader = { isOn: false }
   const failing = new Set<string>()
+  const model = { value: 'claude-opus-5-5' }
   const failed = (tool: string) => ({ result: `${tool} failed: invalid input`, text: `${tool} failed: invalid input`, isError: true })
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: start })
@@ -355,7 +358,7 @@ function engine(
     result: { scheduledFor: Date.now() + 240_000 + 30_000, clampedDelaySeconds: 240, wasClamped: false },
   }) as never)
   on('session.usage', () => ({ value: usage(tokens(), cost()) }))
-  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.model', () => ({ value: model.value }))
   on('config.list', () => ({ value: CONFIG }))
   on('config.set', (_, e) => {
     sets.push([e.key, e.value])
@@ -424,6 +427,7 @@ function engine(
     runs,
     runAnswer,
     failing,
+    model,
   }
 }
 
@@ -3395,4 +3399,26 @@ test('a teammate dropped before it was seen to finish ends, and an idle one is n
   expect(text).not.toContain('running')
   expect(text).toContain('teammate t1')
   expect(text).toContain('✓')
+})
+
+test('the model under the context bar and in the report follows /model', async ($, on) => {
+  const { model, files } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const contextText = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'context' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  expect(await contextText()).toContain('Opus 5.5')
+
+  model.value = 'claude-sonnet-5-5'
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  expect(await contextText()).toContain('Sonnet 5.5')
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  const report = [...files.values()].find(text => text.startsWith('# Usage report')) ?? ''
+  expect(report).toContain('Sonnet 5.5')
 })

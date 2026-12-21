@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.6] - 2026-12-21
+
+### Fixed
+
+- **The model name didn't follow `/model`.** The name under the context bar, and in usage reports, was read only when the session started, so after `/model` it still showed the old model. It's now read again after each reply and when the model setting changes.
+
 ## [1.7.5] - 2026-12-21
 
 ### Fixed
@@ -312,6 +318,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.6]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.2...v1.7.3
