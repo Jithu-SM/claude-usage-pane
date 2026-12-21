@@ -764,6 +764,18 @@ function isFinished(agent: Pick<BgAgent, 'status'>): boolean {
   return FINISHED.has(agent.status)
 }
 
+/** What the agents at work when a prompt started have spent since; one folded away counts nothing more. */
+function earlierAgentsRise(atStart: Readonly<Record<string, number>> | undefined, agents: readonly BgAgent[]): number {
+  if (atStart === undefined) return 0
+  let rise = 0
+  for (const [id, was] of Object.entries(atStart)) {
+    const now = agents.find(a => a.id === id)?.costUsd ?? was
+    rise += Math.max(0, now - was)
+  }
+
+  return rise
+}
+
 /** At work, or about to be: an idle teammate, waiting for a message, isn't counted as running. */
 const AT_WORK = new Set(['pending', 'running', 'waiting'])
 
@@ -2229,12 +2241,17 @@ export const register: Register = on => {
     })
     const costStart = await read($, costAtom)
     await quietly(() => refreshAgents($))
-    const agentCostStart = agentCostOf(await read($, agentsAtom))
+    const agentsNow = await read($, agentsAtom)
+    const agentCostStart = agentCostOf(agentsNow)
+    const agentsAtStart = Object.fromEntries(
+      agentsNow.filter(a => !isFinished(a) && a.earlier === undefined).map(a => [a.id, a.costUsd ?? 0]),
+    )
     const notices = noticesIn(e.text)
     const text = notices.length > 0 ? (notices.length === 1 ? 'Task notice' : `${notices.length} task notices`) : snippet(e.text)
     const prompt: PromptUsage = {
       ...emptyPrompt(e.turnId, await $.clock.now(), contextStart, costStart, text),
       agentCostStart,
+      agentsAtStart,
     }
     await update($, currentAtom, () => prompt)
     // A prompt reads the cache: no reminder while it runs.
@@ -2311,10 +2328,11 @@ export const register: Register = on => {
 
     if (finished !== null) {
       const costEnd = await read($, costAtom)
-      const costUsd =
-        finished.costStart !== null && costEnd !== null
-          ? Math.max(0, costEnd - finished.costStart)
-          : null
+      const agentsEnd = await read($, agentsAtom)
+      const rise = finished.costStart !== null && costEnd !== null ? Math.max(0, costEnd - finished.costStart) : null
+      // Agents an earlier prompt started went on spending while this one ran: that isn't this prompt's.
+      // Its own subagents are.
+      const costUsd = rise !== null ? Math.max(0, rise - earlierAgentsRise(finished.agentsAtStart, agentsEnd)) : null
       const done: PromptUsage = {
         ...finished,
         endedAt: now,
@@ -2326,7 +2344,7 @@ export const register: Register = on => {
       // and /clear starts them over.
       await update($, lastAtom, () => done, { lasts: 'transcript' })
       // Its part of the cost by model: what it added, less what agents added meanwhile.
-      const mainCost = mainCostOf(costUsd, finished.agentCostStart, agentCostOf(await read($, agentsAtom)))
+      const mainCost = mainCostOf(rise, finished.agentCostStart, agentCostOf(agentsEnd))
       await update($, mainModelsAtom, m => addPrompt(m, done, mainCost, costEnd), { lasts: 'transcript' })
       if (mainCost !== null && mainCost > 0) {
         const shares = costDays(splitCost(promptModels(done), mainCost))

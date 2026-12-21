@@ -58,7 +58,12 @@ export type PromptUsage = {
   costStart: number | null
   /** What the session's agents had cost when the prompt started; absent before v0.15.0. */
   agentCostStart?: number | null
-  /** What the prompt added to the cost estimate, once it ends. */
+  /** The agents already at work when the prompt started, by id, with what each had cost then. Absent before v1.7.26. */
+  agentsAtStart?: Record<string, number>
+  /**
+   * What the prompt added to the cost estimate, once it ends: its own subagents included, less what
+   * agents already at work when it started spent meanwhile.
+   */
   costUsd: number | null
 }
 

@@ -3920,3 +3920,23 @@ test('the forecast alert fires once a window, even when the pace eases and picks
   await $.session.measure(reading(90))
   expect(alerts()).toBe(1)
 })
+
+test("a prompt's cost leaves out what agents from earlier prompts spent meanwhile, and keeps its own subagents", async ($, on) => {
+  let cost = 3.2
+  const { agents } = engine(on, () => 88_223, () => cost)
+  // An agent an earlier prompt started, still at work: $0.10 so far.
+  agents.push({ ...EXPLORER, id: 'earlier', status: 'running', cost: { usd: 0.1 } } as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.turn.start({ text: 'fix the cart', turnId: 't1' })
+  await step($, 't1', 0)
+  // Meanwhile: the earlier agent spends $0.50, this prompt's own subagent $0.40, and its replies $0.30.
+  agents[0] = { ...agents[0], cost: { usd: 0.6 } } as never
+  agents.push({ ...EXPLORER, id: 'own', description: 'Check the tests', status: 'completed', startTime: Date.now(), cost: { usd: 0.4 } } as never)
+  cost = 3.2 + 0.5 + 0.4 + 0.3
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  const prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
+  expect(prompt).toContain('~$0.70')
+  expect(prompt).not.toContain('~$1.20')
+  await ui.unmount()
+})

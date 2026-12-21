@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.25. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.26. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -47,7 +47,7 @@ What's happening in this session, on one screen:
 - **Budget:** appears once you set a budget on the Settings tab. Each budget gets a bar and how much is used and left, for example "$6.20 of $10 · $3.80 left". A weekly budget also says when it resets.
   - The figures count every session and project, from the usage history. Other open sessions add theirs within a minute.
   - Bars turn amber at 80% and red at 100%.
-- **This prompt / Last prompt:** input, cached and output tokens, requests, context growth and cost. They're live while a prompt runs, then they show the last prompt.
+- **This prompt / Last prompt:** input, cached and output tokens, requests, context growth and cost. They're live while a prompt runs, then they show the last prompt. A prompt's cost includes the subagents it started, but not what agents from earlier prompts spent while it ran.
 - **Background:** appears only while there's background work. Each subagent is updated every 5 seconds, with:
   - its status, time running and what it's doing now
   - its type and model, tokens, share of its context window and cost
