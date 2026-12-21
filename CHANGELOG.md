@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.32] - 2026-12-21
+
+### Fixed
+
+- **A workflow's token count took in compactions.** A workflow's agents run in loops no agent list names, and so does the engine's compaction summarizer. A compaction while a workflow ran added the summarizer's tokens to the workflow's "agents used" figure. A loop first seen during a compaction is now left out, unless it keeps working after the compaction ends.
+
 ## [1.7.31] - 2026-12-21
 
 ### Fixed
@@ -468,6 +474,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.32]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.31...v1.7.32
 [1.7.31]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.30...v1.7.31
 [1.7.30]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.29...v1.7.30
 [1.7.29]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.28...v1.7.29

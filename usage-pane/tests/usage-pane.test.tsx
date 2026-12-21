@@ -4008,3 +4008,31 @@ test("a reply's end leaves the next prompt's live figures alone when that prompt
   await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't2', reason: 'answer', usage: STEP_USAGE })
   expect(await widget()).not.toContain('Running')
 })
+
+test("a compaction's own model call isn't counted as a running workflow's agents", async ($, on) => {
+  engine(on, () => 88_223)
+  const stepIn = async (agentId: string) => {
+    const stream = $.turn.step({ turnId: 'wt', index: 0, model: 'claude-sonnet-5-5', messageCount: 3, agentId } as never)
+    for await (const _ of stream) {
+      // drain
+    }
+  }
+  // While the compaction runs: its summarizer's loop, and a workflow agent that starts just then.
+  on('session.compact', (async () => {
+    await stepIn('compact-fork')
+    await stepIn('wf-agent-2')
+
+    return { messages: [{ role: 'user', text: 'Summary of the conversation so far', toolUses: [] }] }
+  }) as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.tool.call({ tool: 'Workflow', name: 'review-changes', description: 'Review the diff', tool_use_id: 'toolu_w' } as never)
+  await stepIn('wf-agent-1')
+  await $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'fix the cart', toolUses: [] }] } as never)
+  // The agent that started during it keeps going: from here it counts.
+  await stepIn('wf-agent-2')
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  const section = (await ui.find({ key: 'background' }))?.text ?? ''
+  expect(section).toContain('review-changes')
+  expect(section).toContain('agents used 631k tokens')
+  await ui.unmount()
+})

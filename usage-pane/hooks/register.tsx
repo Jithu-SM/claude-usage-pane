@@ -1036,10 +1036,29 @@ async function isListedAgent($: EngineInterface, id: string): Promise<boolean> {
   return false
 }
 
+/**
+ * Compactions running now. The engine's summarizer runs in a loop no list names, as a workflow's
+ * agents do: a loop first seen while one runs is taken as the summarizer's, unless it steps again
+ * after the compaction ends.
+ */
+let compactions = 0
+const workflowLoops = new Set<string>()
+const compactionLoops = new Set<string>()
+
 /** A step of an agent loop no list names, while a workflow runs: that workflow's agents. */
 async function addWorkflowTokens($: EngineInterface, agentId: string, usage: TurnUsage): Promise<void> {
   const workflow = (await read($, backgroundAtom)).tasks.find(t => t.type === 'workflow' && isTaskRunning(t))
   if (workflow === undefined || (await isListedAgent($, agentId))) return
+  if (!workflowLoops.has(agentId)) {
+    if (compactions > 0) {
+      compactionLoops.add(agentId)
+
+      return
+    }
+    // First seen during a compaction, but still at work after it: a workflow's agent after all.
+    compactionLoops.delete(agentId)
+    workflowLoops.add(agentId)
+  }
   const tokens =
     usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens + usage.output_tokens
   await patchTask($, workflow.id, t => ({ ...t, agentTokens: t.agentTokens + tokens }))
@@ -2656,7 +2675,13 @@ export const register: Register = on => {
   })
 
   on('session.compact', async ($, e, next) => {
-    const result = await next(e)
+    compactions += 1
+    let result: Awaited<ReturnType<typeof next>>
+    try {
+      result = await next(e)
+    } finally {
+      compactions -= 1
+    }
     const kept = result.messages
     if (e.agentId === undefined && e.trigger !== 'precompute' && kept !== undefined) {
       await quietly(() => markCompacted($, kept))
