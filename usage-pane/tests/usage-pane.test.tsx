@@ -3804,3 +3804,18 @@ test('a prompt rebuilt after a reload leaves out the requests it can not know; t
   expect(prompt).not.toContain('request')
   await ui.unmount()
 })
+
+test('in a terminal, turning notifications off after the reset reminder was armed keeps it to a pop-up', async ($, on) => {
+  const { clock, surfaces, toasts, notices } = engine(on, () => 88_223)
+  surfaces.list = ['terminal']
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 3_600_000
+  await $.session.measure(measuredWith(88_223, 100, resetsAt))
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'terminal', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-settings' })
+  await ui.select({ key: 'remind-notify', value: 'off' } as never)
+  await ui.unmount()
+  await clock.advance(3_600_000 + 1_000)
+  expect(toasts).toContain('⏰ Your 5-hour limit has reset. It had reached 100%.')
+  expect(notices).toEqual([])
+})

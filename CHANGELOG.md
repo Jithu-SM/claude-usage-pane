@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.20] - 2026-12-21
+
+### Fixed
+
+- **The reset reminder kept an old "As notifications" setting.** In a terminal, the plan-limit reset reminder used the setting it had when it was armed. Turning "As notifications" off afterwards still sent a system notification at the reset. The setting is now read when the reminder is due.
+
 ## [1.7.19] - 2026-12-21
 
 ### Fixed
@@ -396,6 +402,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.20]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.19...v1.7.20
 [1.7.19]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.18...v1.7.19
 [1.7.18]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.17...v1.7.18
 [1.7.17]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.16...v1.7.17

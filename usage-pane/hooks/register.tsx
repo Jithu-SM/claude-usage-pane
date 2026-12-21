@@ -1783,8 +1783,11 @@ async function armLimitReminders($: EngineInterface): Promise<void> {
     // Sent again under its key, a booked notification replaces the one before: one per reset, however many
     // sessions book it. Where no app takes it, the timer sends it when it's due.
     const isBooked = tryBook && (await bookNotify($, text, { key, at: resetsAt }))
+    // "As notifications" is read when it's due: turned off since, the reminder only pops up.
     const timer = $.clock.after(resetsAt - now, () => {
-      void quietly(() => limitHasReset($, l.kind, resetsAt, text, !isBooked && settings.remindNotify))
+      void quietly(async () =>
+        limitHasReset($, l.kind, resetsAt, text, !isBooked && (await read($, alertSettingsAtom)).remindNotify),
+      )
     })
     limitReminders.set(l.kind, { booked, isBooked, timer })
   }
