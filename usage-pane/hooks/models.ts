@@ -101,6 +101,55 @@ export function promptModels(p: PromptUsage): Record<string, ModelTokens> {
   }
 }
 
+/** The id of the entry that stands for agents trimmed from the list. */
+export const EARLIER_AGENTS = 'earlier-agents'
+
+/** How many agents the list stands for: those listed, and those folded into the earlier entry. */
+export function agentCount(agents: readonly BgAgent[]): number {
+  return agents.reduce((n, a) => n + (a.earlier?.count ?? 1), 0)
+}
+
+/** Folds trimmed agents into the entry for earlier ones, so their count, tokens and cost stay. */
+export function foldEarlier(earlier: BgAgent | undefined, dropped: readonly BgAgent[]): BgAgent {
+  let models: Record<string, ModelTokens> = { ...(earlier?.models ?? {}) }
+  const byModel: Record<string, number> = { ...(earlier?.earlier?.byModel ?? {}) }
+  const ids = [...(earlier?.earlier?.ids ?? [])]
+  let count = earlier?.earlier?.count ?? 0
+  let tokens = earlier?.tokens ?? 0
+  let costUsd = earlier?.costUsd ?? null
+  let startTime = earlier?.startTime ?? Number.POSITIVE_INFINITY
+  let endedAt = earlier?.endedAt ?? null
+  for (const a of dropped) {
+    count += a.earlier?.count ?? 1
+    ids.push(...(a.earlier?.ids ?? [a.id]))
+    tokens += a.tokens
+    if (a.costUsd !== null) costUsd = (costUsd ?? 0) + a.costUsd
+    startTime = Math.min(startTime, a.startTime)
+    if (a.endedAt !== null) endedAt = Math.max(endedAt ?? 0, a.endedAt)
+    for (const [id, used] of Object.entries(a.models ?? {})) {
+      models = { ...models, [id]: sumTokens(models[id] ?? NO_TOKENS, used) }
+      byModel[id] = (byModel[id] ?? 0) + (a.earlier?.byModel[id] ?? 1)
+    }
+  }
+
+  return {
+    id: EARLIER_AGENTS,
+    description: `${count} earlier ${count === 1 ? 'agent' : 'agents'}`,
+    type: 'earlier',
+    status: 'completed',
+    label: '',
+    startTime: Number.isFinite(startTime) ? startTime : 0,
+    endedAt,
+    tokens,
+    window: null,
+    samples: [],
+    costUsd,
+    model: null,
+    models,
+    earlier: { count, byModel, ids },
+  }
+}
+
 /** What the session's agents have cost, all together. */
 export function agentCostOf(agents: readonly BgAgent[]): number {
   return agents.reduce((n, a) => n + (a.costUsd ?? 0), 0)
@@ -167,7 +216,9 @@ export type BreakdownInput = {
   isPriceGuessed: boolean
 }
 
-type Tally = { main: ModelTokens; agent: ModelTokens; agentIds: Set<string>; costUsd: number }
+type Tally = { main: ModelTokens; agent: ModelTokens; agentIds: Set<string>
+  /** Agents of the earlier entry this model answered. */
+  earlierAgents: number; costUsd: number }
 
 /** The session's cost by model, costliest first, and what the estimate doesn't split. */
 export function modelBreakdown(input: BreakdownInput): ModelBreakdown {
@@ -178,7 +229,7 @@ export function modelBreakdown(input: BreakdownInput): ModelBreakdown {
     const name = modelName(id)
     const found = tallies.get(name)
     if (found !== undefined) return found
-    const fresh: Tally = { main: NO_TOKENS, agent: NO_TOKENS, agentIds: new Set(), costUsd: 0 }
+    const fresh: Tally = { main: NO_TOKENS, agent: NO_TOKENS, agentIds: new Set(), earlierAgents: 0, costUsd: 0 }
     tallies.set(name, fresh)
 
     return fresh
@@ -210,7 +261,8 @@ export function modelBreakdown(input: BreakdownInput): ModelBreakdown {
     for (const [id, tokens] of Object.entries(used)) {
       const t = tally(id)
       t.agent = sumTokens(t.agent, tokens)
-      t.agentIds.add(agent.id)
+      if (agent.earlier !== undefined) t.earlierAgents += agent.earlier.byModel[id] ?? 0
+      else t.agentIds.add(agent.id)
       t.costUsd += costs[id] ?? 0
     }
   }
@@ -223,7 +275,7 @@ export function modelBreakdown(input: BreakdownInput): ModelBreakdown {
       share: null,
       main: t.main,
       agent: t.agent,
-      agents: t.agentIds.size,
+      agents: t.agentIds.size + t.earlierAgents,
     }))
   rows.sort((a, b) =>
     costUsd !== null && Math.abs((b.costUsd ?? 0) - (a.costUsd ?? 0)) > 1e-9

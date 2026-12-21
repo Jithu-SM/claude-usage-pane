@@ -14,7 +14,7 @@ import { TARGETS_KEPT, callTokens, compacted, emptyTally, withAgentCall, withCal
 import { aboutDuration, forecastOf, trackReading } from '../hooks/forecast'
 import { fileUrl, reportFileName, reportText, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
-import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
+import { addPrompt, agentCount, agentModelName, foldEarlier, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
 import type { BgAgent, PromptUsage } from '../types'
 
 const SURFACES = ['terminal', 'desktop'] as const
@@ -3691,4 +3691,73 @@ test('history: the bars start in one column when a day costs $10 or more', async
   expect(days).toMatch(/[A-Z][a-z]{2} [ \d]\d~\$12\.34█/)
   expect(days).toContain('Today       —')
   await ui.unmount()
+})
+
+test('the alerts heading and the agents line count past what their lists keep', async ($, on) => {
+  let cost = 1
+  const { agents, files } = engine(on, () => 88_223, () => cost)
+  for (let i = 0; i < 55; i++) {
+    agents.push({
+      ...EXPLORER,
+      id: `x${i}`,
+      description: `Job ${i}`,
+      status: 'completed',
+      taskStatus: 'completed',
+      startTime: Date.now() - (120 - i) * 60_000,
+      cost: { usd: 0.1 },
+    } as never)
+  }
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  // Seven prompts over the $1 alert.
+  for (let i = 1; i <= 7; i++) {
+    const id = `t${i}`
+    await $.turn.start({ text: 'hi', turnId: id })
+    await step($, id, 0)
+    cost += 1.5
+    await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: id, reason: 'answer', usage: STEP_USAGE })
+  }
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  const background = (await ui.find({ key: 'background' }))?.text ?? ''
+  expect(background).toContain('55 agents this session · ~$5.50')
+  expect(background).toContain('+ 49 earlier')
+  expect(background).toContain('Job 54')
+  expect(background).not.toContain('earlier agents')
+  await ui.press({ key: 'tab-settings' })
+  const alerts = (await ui.find({ key: 'alerts' }))?.text ?? ''
+  expect(alerts).toContain('7 this session')
+  expect(alerts).toContain('That prompt cost ~$1.50')
+  await ui.unmount()
+
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  const report = [...files.values()].find(text => text.startsWith('# Usage report')) ?? ''
+  expect(report).toContain('5 earlier agents, not listed one by one, used')
+  expect(report).toContain('55 agents used')
+  expect(report).toContain('~$5.50.')
+})
+
+test('agents folded into the earlier entry keep their count, tokens, cost and models', () => {
+  const agent = (id: string, start: number, model: string): BgAgent => ({
+    id,
+    description: id,
+    type: 'Explore',
+    status: 'completed',
+    label: '',
+    startTime: start,
+    endedAt: start + 1000,
+    tokens: 1000,
+    window: null,
+    samples: [],
+    costUsd: 0.25,
+    model,
+    models: { [model]: { input: 100, cacheWrite: 0, cached: 800, output: 100, requests: 2 } },
+  })
+  const first = foldEarlier(undefined, [agent('a', 1, 'claude-sonnet-5-5'), agent('b', 2, 'claude-haiku-5-5')])
+  const both = foldEarlier(first, [agent('c', 3, 'claude-sonnet-5-5')])
+  expect(both.earlier).toEqual({ count: 3, byModel: { 'claude-sonnet-5-5': 2, 'claude-haiku-5-5': 1 }, ids: ['a', 'b', 'c'] })
+  expect([both.tokens, both.costUsd, both.startTime, both.endedAt]).toEqual([3000, 0.75, 1, 1003])
+  expect(both.models?.['claude-sonnet-5-5']?.requests).toBe(4)
+  expect(agentCount([agent('d', 4, 'claude-sonnet-5-5'), both])).toBe(4)
+  const rows = modelBreakdown({ main: NO_MAIN_MODELS, current: null, agents: [agent('d', 4, 'claude-sonnet-5-5'), both], costUsd: 1, isPriceGuessed: false }).rows
+  expect(rows.find(r => r.model === 'Sonnet 5.5')?.agents).toBe(3)
+  expect(rows.find(r => r.model === 'Haiku 5.5')?.agents).toBe(1)
 })

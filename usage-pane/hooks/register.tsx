@@ -124,7 +124,10 @@ import {
   addCounts,
   addPrompt,
   agentCostOf,
+  agentCount,
   agentModelName,
+  EARLIER_AGENTS,
+  foldEarlier,
   mainCostOf,
   modelBreakdown,
   modelName,
@@ -794,8 +797,10 @@ async function refreshAgents($: EngineInterface): Promise<void> {
   const now = await $.clock.now()
   await update($, agentsAtom, previous => {
     const byId = new Map(previous.map(a => [a.id, a]))
+    const folded = new Set(byId.get(EARLIER_AGENTS)?.earlier?.ids ?? [])
     let isChanged = false
     for (const info of list) {
+      if (folded.has(info.id)) continue
       const old = byId.get(info.id)
       const fresh = bgAgentOf(info, old, now)
       if (old === undefined || JSON.stringify(old) !== JSON.stringify(fresh)) {
@@ -812,7 +817,23 @@ async function refreshAgents($: EngineInterface): Promise<void> {
     }
     if (!isChanged) return previous
 
-    return [...byId.values()].sort((a, b) => b.startTime - a.startTime).slice(0, AGENTS_KEPT)
+    // Past the list's length, the oldest finished agents fold into one entry: still counted, and costed.
+    const earlier = byId.get(EARLIER_AGENTS)
+    const listedNow = [...byId.values()].filter(a => a.id !== EARLIER_AGENTS).sort((a, b) => b.startTime - a.startTime)
+    const room = Math.max(0, AGENTS_KEPT - listedNow.filter(a => !isFinished(a)).length)
+    const kept: BgAgent[] = []
+    const dropped: BgAgent[] = []
+    let finishedKept = 0
+    for (const a of listedNow) {
+      if (!isFinished(a)) kept.push(a)
+      else if (finishedKept < room) {
+        kept.push(a)
+        finishedKept += 1
+      } else dropped.push(a)
+    }
+    const rest = dropped.length > 0 ? foldEarlier(earlier, dropped) : earlier
+
+    return rest !== undefined ? [...kept, rest] : kept
   })
   await countAgentCosts($, list)
 }
@@ -1153,7 +1174,11 @@ async function raiseAlert($: EngineInterface, text: string, tone: 'warning' | 'e
   $.ui.toast(`${tone === 'error' ? '⛔' : '⚠'} ${text}`, { timeoutMs: 8000 })
   if (settings.sound) void $.audio.play({ asset: ALERT_SOUND }).catch(() => undefined)
   if (settings.notify) void notifyNow($, text).catch(() => undefined)
-  await update($, alertStateAtom, s => ({ ...s, recent: [{ text, tone, at }, ...s.recent].slice(0, ALERTS_KEPT) }))
+  await update($, alertStateAtom, s => ({
+    ...s,
+    recent: [{ text, tone, at }, ...s.recent].slice(0, ALERTS_KEPT),
+    raised: (s.raised ?? s.recent.length) + 1,
+  }))
 }
 
 async function checkContext($: EngineInterface, fill: Fill): Promise<void> {
@@ -1709,6 +1734,7 @@ async function remind($: EngineInterface, text: string, notify: boolean): Promis
   await update($, alertStateAtom, s => ({
     ...s,
     recent: [{ text, tone: 'reminder' as const, at }, ...s.recent].slice(0, ALERTS_KEPT),
+    raised: (s.raised ?? s.recent.length) + 1,
   }))
 }
 
@@ -2938,10 +2964,12 @@ export const register: Register = on => {
     }
 
     const backgroundSection = () => {
-      const active = agents.filter(a => !isFinished(a))
-      const recent = agents.filter(a => isFinished(a)).slice(0, Math.max(0, 6 - active.length))
+      const listed = agents.filter(a => a.earlier === undefined)
+      const active = listed.filter(a => !isFinished(a))
+      const recent = listed.filter(a => isFinished(a)).slice(0, Math.max(0, 6 - active.length))
       const shown = [...active, ...recent]
-      const hidden = agents.length - shown.length
+      const allAgents = agentCount(agents)
+      const hidden = allAgents - shown.length
       const agentCost = agents.reduce((n, a) => n + (a.costUsd ?? 0), 0)
       const isEmpty =
         agents.length === 0 && background.tasks.length === 0 && background.wakeups.length === 0
@@ -3046,9 +3074,9 @@ export const register: Register = on => {
               <Text>{firstLine(w.prompt) || 'wake-up'}</Text>
             </Text>
           ))}
-          {agents.length > 0 ? (
+          {allAgents > 0 ? (
             <Text size="footnote" tabular dimColor>
-              {`${agents.length} ${agents.length === 1 ? 'agent' : 'agents'} this session${
+              {`${allAgents} ${allAgents === 1 ? 'agent' : 'agents'} this session${
                 agentCost > 0 ? ` · ${promptCost(agentCost)}` : ''
               }`}
             </Text>
@@ -3378,7 +3406,10 @@ export const register: Register = on => {
 
     const alertsSection = () => (
       <Box key="alerts" flexDirection="column" gap={1}>
-        {heading('ALERTS', alertState.recent.length > 0 ? `${alertState.recent.length} this session` : undefined)}
+        {heading(
+          'ALERTS',
+          alertState.recent.length > 0 ? `${alertState.raised ?? alertState.recent.length} this session` : undefined,
+        )}
         <Select
           key="alert-context"
           label="Context fills past"

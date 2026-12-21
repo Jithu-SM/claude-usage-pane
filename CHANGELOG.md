@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.17] - 2026-12-21
+
+### Fixed
+
+- **Counts stopped at what the lists keep.** The alerts heading stopped at "5 this session", however many alerts were raised. The agents line stopped at "50 agents this session". Past 50, the oldest agents dropped out of the session's agent cost, the By model split and the report. Each prompt's cost could also come out too high when one dropped while the prompt ran. Agents past the list's length now fold into one entry. It keeps their count, tokens, cost and models, so every total still includes them. The alerts heading counts every alert raised.
+
 ## [1.7.16] - 2026-12-21
 
 ### Fixed
@@ -378,6 +384,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.17]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.15...v1.7.16
 [1.7.15]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.14...v1.7.15
 [1.7.14]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.13...v1.7.14

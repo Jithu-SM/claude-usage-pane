@@ -16,7 +16,7 @@ import { shortPath, toolName } from './contents'
 import { rankedTally } from './sessiontools'
 import { alertMark, compact, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
 import { aboutDuration, forecastOf } from './forecast'
-import { agentModelName, sumTokens, usedBy } from './models'
+import { agentCount, agentModelName, sumTokens, usedBy } from './models'
 import { amountText, type BudgetStatus } from './budget'
 
 /** Everything a report is written from: the pane's own figures at the moment it's saved. */
@@ -330,24 +330,35 @@ export function reportText(r: ReportInput): string {
   if (r.agents.length > 0) {
     const tokens = r.agents.reduce((n, a) => n + a.tokens, 0)
     const cost = r.agents.reduce((n, a) => n + (a.costUsd ?? 0), 0)
+    const earlier = r.agents.find(a => a.earlier !== undefined)
     out.push(
       '## Agents',
       '',
       ...table(
         ['Agent', 'Type', 'Model', 'Tokens', 'Cost', 'Ran', 'Status'],
         ['l', 'l', 'l', 'r', 'r', 'r', 'l'],
-        r.agents.map(a => [
-          a.description !== '' ? a.description : a.type,
-          a.type,
-          agentModelName(a) ?? '—',
-          compact(a.tokens),
-          a.costUsd !== null ? promptCost(a.costUsd) : '—',
-          agentRan(a, now),
-          a.status,
-        ]),
+        r.agents
+          .filter(a => a.earlier === undefined)
+          .map(a => [
+            a.description !== '' ? a.description : a.type,
+            a.type,
+            agentModelName(a) ?? '—',
+            compact(a.tokens),
+            a.costUsd !== null ? promptCost(a.costUsd) : '—',
+            agentRan(a, now),
+            a.status,
+          ]),
       ),
       '',
-      `${plural(r.agents.length, 'agent')} used ${compact(tokens)} tokens${cost > 0 ? `, ${promptCost(cost)}` : ''}.`,
+      ...(earlier !== undefined
+        ? [
+            `${plural(earlier.earlier?.count ?? 0, 'earlier agent')}, not listed one by one, used ${compact(earlier.tokens)} tokens${
+              (earlier.costUsd ?? 0) > 0 ? `, ${promptCost(earlier.costUsd ?? 0)}` : ''
+            }.`,
+            '',
+          ]
+        : []),
+      `${plural(agentCount(r.agents), 'agent')} used ${compact(tokens)} tokens${cost > 0 ? `, ${promptCost(cost)}` : ''}.`,
       '',
     )
   }

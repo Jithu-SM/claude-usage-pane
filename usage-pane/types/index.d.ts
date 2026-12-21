@@ -109,6 +109,12 @@ export type BgAgent = {
   model: string | null
   /** Its tokens by the model that answered each request; absent for agents seen before v0.15.0. */
   models?: Record<string, ModelTokens>
+  /**
+   * Set on the one entry that stands for the agents trimmed from the list: how many, and how many
+   * of them each model answered, and their ids, so the engine's list doesn't add them again. Its
+   * tokens, cost and models are theirs together.
+   */
+  earlier?: { count: number; byModel: Record<string, number>; ids: string[] }
 }
 
 /** A background shell, monitor or workflow, tracked from the tool call that started it. */
@@ -213,6 +219,8 @@ export type AlertState = {
   /** The plan limits (five_hour, seven_day, ...) already alerted. */
   limitsFired: string[]
   recent: RaisedAlert[]
+  /** How many alerts were raised this session; the list keeps the last few. Absent before v1.7.17. */
+  raised?: number
 }
 
 /** One project's usage on one day: tokens read fresh, read from cache and written, and cost. */
