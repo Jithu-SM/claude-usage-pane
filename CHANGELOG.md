@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.22] - 2026-12-21
+
+### Fixed
+
+- **Windows notifications with curly quotes.** PowerShell also ends a single-quoted string at a curly quote (‘ ’ ‚ ‛). A notification whose text had one, such as a prompt pasted from a document, broke the script and was never shown. Each is now doubled, as straight quotes already were.
+
 ## [1.7.21] - 2026-12-21
 
 ### Fixed
@@ -408,6 +414,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.22]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.21...v1.7.22
 [1.7.21]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.20...v1.7.21
 [1.7.20]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.19...v1.7.20
 [1.7.19]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.18...v1.7.19

@@ -48,8 +48,12 @@ export function systemNotifyCommand(
 }
 
 /** A PowerShell string literal: single quotes, each one inside doubled. */
+/**
+ * A PowerShell single-quoted string. PowerShell also ends one at a curly quote (‘ ’ ‚ ‛), so each
+ * quote of any kind is doubled, which keeps it as written.
+ */
 function psLiteral(s: string): string {
-  return `'${s.replace(/'/g, "''")}'`
+  return `'${s.replace(/['\u2018-\u201B]/g, q => q + q)}'`
 }
 
 /** Windows PowerShell's toast: the title and the text, shown under PowerShell's own app id. */

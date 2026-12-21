@@ -2353,6 +2353,9 @@ test('system notifier commands', async () => {
   expect(base64Utf16le('A')).toBe('QQA=')
   expect(base64Utf16le('ab')).toBe('YQBiAA==')
   expect(toastScript('T', "it's $5")).toContain("CreateTextNode('it''s $5')")
+  // PowerShell ends a single-quoted string at a curly quote too: each is doubled.
+  expect(toastScript('T', 'Claude\u2019s reply \u2018done\u2019')).toContain("CreateTextNode('Claude\u2019\u2019s reply \u2018\u2018done\u2019\u2019')")
+  expect(toastScript('T', 'a\u201Ab\u201Bc')).toContain("CreateTextNode('a\u201A\u201Ab\u201B\u201Bc')")
 })
 
 // The weekly recap, on Monday 14 Dec 2026: last week ran 7–13 Dec, the week before 30 Nov – 6 Dec.
