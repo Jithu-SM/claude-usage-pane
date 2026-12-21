@@ -1290,12 +1290,11 @@ async function setLimits($: EngineInterface, limits: readonly Limit[]): Promise<
   await quietly(() => armLimitReminders($))
 }
 
-/** Minutes out a forecast must come within before the alert re-arms: twice the setting. */
-const FORECAST_REARM = 2
-
 /**
  * Alerts once per window when, at this pace, a limit runs out within the set time. A limit
  * already past the plan limit alert's level is left to that alert, which carries the forecast.
+ * A new window re-arms it, as a change to its setting does; a pace that eases and picks up
+ * again within the window doesn't.
  */
 async function checkForecast($: EngineInterface, limits: readonly Limit[]): Promise<void> {
   const settings = await read($, alertSettingsAtom)
@@ -1310,19 +1309,15 @@ async function checkForecast($: EngineInterface, limits: readonly Limit[]): Prom
     const fullIn = forecast?.fullIn ?? null
     const isCovered = settings.limit !== null && l.percentUsed >= settings.limit
     const isDue = forecast !== null && fullIn !== null && fullIn <= within * 60_000 && !isCovered
-    const isClear = fullIn === null || fullIn > within * 60_000 * FORECAST_REARM
     // Decided inside the write, so two checks at once can't both find it unalerted.
     let isNew = false
     await update($, limitTracksAtom, t => {
       isNew = false
       const held = t[l.kind] ?? track
-      if (!held.forecastAlerted && isDue) {
-        isNew = true
+      if (held.forecastAlerted || !isDue) return t
+      isNew = true
 
-        return { ...t, [l.kind]: { ...held, forecastAlerted: true } }
-      }
-
-      return held.forecastAlerted && isClear ? { ...t, [l.kind]: { ...held, forecastAlerted: false } } : t
+      return { ...t, [l.kind]: { ...held, forecastAlerted: true } }
     })
     const window = windowKey(l)
     if (isNew && window !== null && !(await claimLimitAlert($, `forecast|${l.kind}|${window}|${within}`))) continue

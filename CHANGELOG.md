@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.25] - 2026-12-21
+
+### Fixed
+
+- **The forecast alert could fire twice in one window.** It re-armed whenever the run-out time moved past the reset, for example after a quiet stretch. When the pace picked up again, it fired a second time in the same window. Since v1.7.24 the shared claim stopped the repeat. Now the alert simply fires once per window: a new window, or a change to its setting, re-arms it.
+
 ## [1.7.24] - 2026-12-21
 
 ### Fixed
@@ -426,6 +432,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.25]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.24...v1.7.25
 [1.7.24]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.23...v1.7.24
 [1.7.23]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.22...v1.7.23
 [1.7.22]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.21...v1.7.22

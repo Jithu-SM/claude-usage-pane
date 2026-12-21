@@ -3884,3 +3884,39 @@ test('a forecast alert is raised by one session per window', async ($, on) => {
   expect(toasts.filter(t => t.includes("you'll hit the 5-hour limit")).length).toBe(1)
   expect(stored.get('limitAlerts')).toContain(`forecast|five_hour|${next}|60`)
 })
+
+test('a notification a hook refused stays unsent: no system notifier stands in', async ($, on) => {
+  const { clock, notifyAnswer, runs, toasts, stored } = engine(on, () => 88_223)
+  notifyAnswer.value = { isSent: false, reason: 'refused' }
+  stored.set('alerts', { context: 80, limit: 90, promptCost: 1, sound: false, notify: true, cacheReminder: 'away', remindNotify: true })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 2 * 3_600_000
+  // An alert with System notification on, a reset reminder and a cache reminder.
+  await $.session.measure(measuredWith(340_000, 96, resetsAt, { ttl: '5m', expiresAt: clock.now() + 5 * 60_000 }))
+  await clock.advance(2 * 3_600_000 + 1_000)
+  await pressTest($)
+  expect(toasts.some(t => t.includes('Context 85% full'))).toBe(true)
+  expect(toasts.some(t => t.includes('limit has reset'))).toBe(true)
+  expect(runs).toEqual([])
+})
+
+test('the forecast alert fires once a window, even when the pace eases and picks up again', async ($, on) => {
+  const { clock, toasts, stored } = engine(on, () => 88_223)
+  stored.set('alerts', { context: 80, limit: null, promptCost: 1, forecast: 60, sound: false, notify: false })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const resetsAt = clock.now() + 4 * 3_600_000
+  const reading = (percent: number) => measuredWith(88_223, percent, resetsAt)
+  const alerts = () => toasts.filter(t => t.includes("you'll hit the 5-hour limit")).length
+  // 70% to 80% in ten minutes: it runs out in about 20.
+  await $.session.measure(reading(70))
+  await clock.advance(10 * 60_000)
+  await $.session.measure(reading(80))
+  expect(alerts()).toBe(1)
+  // An hour and a half without a rise: it won't run out before the reset.
+  await clock.advance(90 * 60_000)
+  await $.session.measure(reading(80))
+  // Then quick again.
+  await clock.advance(10 * 60_000)
+  await $.session.measure(reading(90))
+  expect(alerts()).toBe(1)
+})
