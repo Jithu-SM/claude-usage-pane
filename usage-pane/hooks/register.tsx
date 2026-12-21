@@ -2386,7 +2386,8 @@ export const register: Register = on => {
         await update($, historyPendingAtom, p => ({ ...p, prompts: p.prompts + 1 }))
       }
     }
-    await update($, currentAtom, () => null)
+    // The next prompt may have started already: only this one's figures are cleared.
+    await update($, currentAtom, p => (p !== null && p.turnId === e.turnId ? null : p))
     await quietly(() => armCacheReminder($))
     await syncHistory($)
     await quietly(() => checkBudgets($))

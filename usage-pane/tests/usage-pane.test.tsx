@@ -3987,3 +3987,24 @@ test('Windows paths: shortened against the project and the home folder, either s
   expect(shortPath('/Users/me/code/shop/src/a.ts', ['/Users/me/code/shop'])).toBe('src/a.ts')
   expect(shortPath('/home/me/x.md', [])).toBe('~/x.md')
 })
+
+test("a reply's end leaves the next prompt's live figures alone when that prompt started first", async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const widget = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps('widget') } as never)
+    const text = JSON.stringify(await ui.drawn())
+    await ui.unmount()
+
+    return text
+  }
+  await $.turn.start({ text: 'first', turnId: 't1' })
+  await step($, 't1', 0)
+  // The next prompt starts before the first one's end arrives.
+  await $.turn.start({ text: 'second', turnId: 't2' })
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  expect(await widget()).toContain('Running')
+  await step($, 't2', 0)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't2', reason: 'answer', usage: STEP_USAGE })
+  expect(await widget()).not.toContain('Running')
+})
