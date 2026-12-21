@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.4] - 2026-12-21
+
+### Fixed
+
+- **A failed CronCreate blanked the pane.** When CronCreate failed, for example on an invalid schedule, its error text was read as a wake-up with no schedule. Drawing that threw, so the whole pane went blank until the reply ended. A failed ScheduleWakeup also added a wake-up that didn't exist, and a failed TaskStop marked its task killed. Failed and refused calls of these tools, and of Bash, Monitor, Workflow and CronDelete, now change nothing.
+
 ## [1.7.3] - 2026-12-21
 
 ### Fixed
@@ -300,6 +306,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.4]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.0...v1.7.1

@@ -212,6 +212,8 @@ function engine(
   /** Commands the mod ran, and how they end: an exit code, or not found. */
   runs: string[][]
   runAnswer: { value: { exitCode: number; stderr: string } | 'missing' }
+  /** Tools whose calls fail, answering with an error text in place of their record. */
+  failing: Set<string>
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false }
@@ -239,6 +241,8 @@ function engine(
   const booked: { text: string; key?: string; at?: number; untilBack?: boolean }[] = []
   const cancelled: string[] = []
   const reader = { isOn: false }
+  const failing = new Set<string>()
+  const failed = (tool: string) => ({ result: `${tool} failed: invalid input`, text: `${tool} failed: invalid input`, isError: true })
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: start })
   on('ui.toast', (_, e) => {
@@ -336,10 +340,10 @@ function engine(
     result: { status: 'async_launched', taskId: 'w1', workflowName: 'review-changes' },
   }) as never)
   on('tool.call', { tool: 'Monitor' }, () => ({ result: { taskId: 'm1', timeoutMs: 600_000 } }) as never)
-  on('tool.call', { tool: 'TaskStop' }, (_, e) => ({
+  on('tool.call', { tool: 'TaskStop' }, (_, e) => failing.has('TaskStop') ? (failed('TaskStop') as never) : ({
     result: { message: 'stopped', task_id: (e as unknown as { task_id: string }).task_id, task_type: 'monitor' },
   }) as never)
-  on('tool.call', { tool: 'CronCreate' }, () => ({
+  on('tool.call', { tool: 'CronCreate' }, () => failing.has('CronCreate') ? (failed('CronCreate') as never) : ({
     result: {
       id: 'c9',
       humanSchedule: 'every weekday at 9:00',
@@ -347,7 +351,7 @@ function engine(
       nextFireAt: Date.now() + 2 * 3_600_000 + 30_000,
     },
   }) as never)
-  on('tool.call', { tool: 'ScheduleWakeup' }, () => ({
+  on('tool.call', { tool: 'ScheduleWakeup' }, () => failing.has('ScheduleWakeup') ? (failed('ScheduleWakeup') as never) : ({
     result: { scheduledFor: Date.now() + 240_000 + 30_000, clampedDelaySeconds: 240, wasClamped: false },
   }) as never)
   on('session.usage', () => ({ value: usage(tokens(), cost()) }))
@@ -419,6 +423,7 @@ function engine(
     notifyAnswer,
     runs,
     runAnswer,
+    failing,
   }
 }
 
@@ -3341,4 +3346,27 @@ test('once a limit has reset, the old figure has no forecast and says it reset',
   await ui.unmount()
   const track = { resetsAt, samples: [{ at: resetsAt - 60 * MINUTE, percent: 70 }], forecastAlerted: false }
   expect(forecastOf({ kind: 'five_hour', percentUsed: 85, resetsAt: new Date(resetsAt).toISOString() }, track, resetsAt)).toBeNull()
+})
+
+test('a failed CronCreate, ScheduleWakeup or TaskStop changes nothing, and the pane still draws', async ($, on) => {
+  const { failing } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const call = (tool: string, input: object) => $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
+  await call('Bash', { command: 'npm run dev', description: 'Dev server', run_in_background: true })
+  failing.add('CronCreate')
+  failing.add('ScheduleWakeup')
+  failing.add('TaskStop')
+  await call('CronCreate', { cron: 'not a cron', prompt: 'Never valid', recurring: false })
+  await call('ScheduleWakeup', { delaySeconds: 240, reason: 'Never scheduled' })
+  await call('TaskStop', { task_id: 'b2' })
+
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toContain('CONTEXT')
+  const section = (await ui.find({ key: 'background' }))?.text ?? ''
+  expect(section).toContain('1 running')
+  expect(section).toContain('Dev server')
+  expect(section).not.toContain('Never')
+  expect(section).not.toContain('undefined')
+  await ui.unmount()
 })

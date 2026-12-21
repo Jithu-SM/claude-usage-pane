@@ -140,6 +140,16 @@ import {
 /** A built-in tool's structured result, as this build declares it. */
 type ToolOut<N extends keyof BuiltinToolResults> = BuiltinToolResults[N] | undefined
 
+/**
+ * A tool's record, or undefined when the call was refused or failed: a failed call's result is
+ * its error text, not the record.
+ */
+function recordOf<N extends keyof BuiltinToolResults>(result: { result?: unknown; isError?: boolean }): ToolOut<N> {
+  const out = result.result
+
+  return result.isError !== true && typeof out === 'object' && out !== null ? (out as BuiltinToolResults[N]) : undefined
+}
+
 const PANE = 'usage'
 const TICK_MS = 5_000
 /** Transcript rows kept for drawing; older ones scroll far out of view. */
@@ -897,10 +907,12 @@ function noticesIn(text: string): Notice[] {
 /** What a background task used, as short phrases; empty before it has used anything. */
 /** "in 4m", "every weekday at 9:00 · next in 2h", or the schedule as written. */
 function wakeupWhen(w: Wakeup, now: number): string {
-  const next = w.at !== null && w.at > now ? duration(w.at - now) : null
-  if (!w.recurring) return next !== null ? `in ${next}` : cronLabel(w.schedule, false)
-  const isCron = /^\S+(\s+\S+){4}$/.test(w.schedule) && /^[\d*\/,\-\s]+$/.test(w.schedule)
-  const schedule = isCron ? cronLabel(w.schedule, true) : w.schedule
+  const next = typeof w.at === 'number' && w.at > now ? duration(w.at - now) : null
+  // A wake-up saved before v1.7.4 from a failed call can lack its schedule.
+  const written = typeof w.schedule === 'string' ? w.schedule : ''
+  if (!w.recurring) return next !== null ? `in ${next}` : cronLabel(written, false)
+  const isCron = /^\S+(\s+\S+){4}$/.test(written) && /^[\d*\/,\-\s]+$/.test(written)
+  const schedule = isCron ? cronLabel(written, true) : written
 
   return next !== null ? `${schedule} · next in ${next}` : schedule
 }
@@ -2250,7 +2262,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'Bash'>
+    const out = recordOf<'Bash'>(result)
     const id = out?.backgroundTaskId
     if (id !== undefined) {
       await quietly(async () =>
@@ -2274,7 +2286,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'Monitor'>
+    const out = recordOf<'Monitor'>(result)
     if (out?.taskId) {
       await quietly(async () => {
         const now = await $.clock.now()
@@ -2297,7 +2309,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'Workflow'>
+    const out = recordOf<'Workflow'>(result)
     if (out?.taskId) {
       await quietly(async () =>
         trackTask($, {
@@ -2319,7 +2331,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'TaskStop'>
+    const out = recordOf<'TaskStop'>(result)
     const id = out?.task_id ?? e.task_id ?? e.shell_id
     if (out !== undefined && id !== undefined) {
       await quietly(() => endTask($, id, 'killed'))
@@ -2330,7 +2342,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'CronCreate' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'CronCreate'>
+    const out = recordOf<'CronCreate'>(result)
     if (out !== undefined) {
       await quietly(() =>
         trackWakeup($, {
@@ -2348,7 +2360,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'CronDelete' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'CronDelete'>
+    const out = recordOf<'CronDelete'>(result)
     if (out !== undefined) {
       await quietly(() =>
         dropWakeups($, w => w.id === out.id || (out.endedLoopWakeup === true && w.id === LOOP_WAKEUP)),
@@ -2360,7 +2372,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'ScheduleWakeup' }, async ($, e, next) => {
     const result = await next(e)
-    const out = result.result as ToolOut<'ScheduleWakeup'>
+    const out = recordOf<'ScheduleWakeup'>(result)
     if (out !== undefined) {
       await quietly(() =>
         e.stop === true || out.stopped === true
