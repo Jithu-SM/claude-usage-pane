@@ -4058,6 +4058,12 @@ export const register: Register = on => {
       // Each row's share of what's in use, so the rows compare at a glance however full it is.
       const inUse = contents.total ?? contents.rows.reduce((n, r) => n + r.tokens, 0)
       const nameWidth = Math.min(16, Math.max(8, ...contents.rows.map(r => r.name.length)))
+      // These rows count against the compaction window, which can be smaller than the model's:
+      // where auto-compact falls is given as a share of the same window.
+      const contentsCompactText =
+        fill !== null && fill.compactAt !== null && contents.window !== null && contents.window > 0
+          ? ` · compacts at ${Math.round((fill.compactAt / contents.window) * 100)}%`
+          : compactPercentText
       const toolShare =
         contents.total !== null && contents.total > 0 ? Math.round((contents.toolTokens / contents.total) * 100) : null
       const named = contents.tools.slice(0, 4)
@@ -4094,7 +4100,7 @@ export const register: Register = on => {
             ))}
             {contents.free !== null ? (
               <Text size="footnote" tabular dimColor wrap="wrap">
-                {`${compact(contents.free)} free${compactPercentText ?? ''}`}
+                {`${compact(contents.free)} free${contentsCompactText ?? ''}`}
               </Text>
             ) : null}
           </Box>

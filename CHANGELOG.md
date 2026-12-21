@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.18] - 2026-12-21
+
+### Fixed
+
+- **The Context tab mixed two windows.** Its "88.2k of 400k" counts against the compaction window, but "compacts at N%" beside it was a share of the model's window. With a 1M model and a 400k compaction window, it said "compacts at 37%" where auto-compact sits at 92% of what's shown. It now gives the share of the same window. The Now tab still measures against the model's window, as its bar does.
+
 ## [1.7.17] - 2026-12-21
 
 ### Fixed
@@ -384,6 +390,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.18]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.17...v1.7.18
 [1.7.17]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.15...v1.7.16
 [1.7.15]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.14...v1.7.15

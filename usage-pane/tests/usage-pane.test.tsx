@@ -30,13 +30,13 @@ function paneProps(placement: 'dock' | 'widget' = 'dock') {
   } as const
 }
 
-function usage(tokens: number, costUsd = 3.2): SessionUsage {
+function usage(tokens: number, costUsd = 3.2, window = 400_000): SessionUsage {
   return {
     startedAt: Date.now() - 2 * 3_600_000,
     context: {
       tokens,
-      window: 400_000,
-      percent: Math.round((tokens / 400_000) * 100),
+      window,
+      percent: Math.round((tokens / window) * 100),
       breakdown: {
         isAutoCompactEnabled: true,
         autoCompactThreshold: 368_000,
@@ -217,6 +217,8 @@ function engine(
   failing: Set<string>
   /** What `$.session.model()` answers. */
   model: { value: string }
+  /** The model's context window; the compaction window stays 400k. */
+  window: { value: number }
 } {
   const sets: [string, unknown][] = []
   const panes = { opens: 0, closes: 0, isOpen: false, isPlaced: true }
@@ -246,6 +248,7 @@ function engine(
   const reader = { isOn: false }
   const failing = new Set<string>()
   const model = { value: 'claude-opus-5-5' }
+  const window = { value: 400_000 }
   const failed = (tool: string) => ({ result: `${tool} failed: invalid input`, text: `${tool} failed: invalid input`, isError: true })
   const talk = { messages: conversation() }
   const clock = mock.clock(on, { now: start })
@@ -358,7 +361,7 @@ function engine(
   on('tool.call', { tool: 'ScheduleWakeup' }, () => failing.has('ScheduleWakeup') ? (failed('ScheduleWakeup') as never) : ({
     result: { scheduledFor: Date.now() + 240_000 + 30_000, clampedDelaySeconds: 240, wasClamped: false },
   }) as never)
-  on('session.usage', () => ({ value: usage(tokens(), cost()) }))
+  on('session.usage', () => ({ value: usage(tokens(), cost(), window.value) }))
   on('session.model', () => ({ value: model.value }))
   on('config.list', () => ({ value: CONFIG }))
   on('config.set', (_, e) => {
@@ -429,6 +432,7 @@ function engine(
     runAnswer,
     failing,
     model,
+    window,
   }
 }
 
@@ -3760,4 +3764,19 @@ test('agents folded into the earlier entry keep their count, tokens, cost and mo
   const rows = modelBreakdown({ main: NO_MAIN_MODELS, current: null, agents: [agent('d', 4, 'claude-sonnet-5-5'), both], costUsd: 1, isPriceGuessed: false }).rows
   expect(rows.find(r => r.model === 'Sonnet 5.5')?.agents).toBe(3)
   expect(rows.find(r => r.model === 'Haiku 5.5')?.agents).toBe(1)
+})
+
+test('the Context tab gives where auto-compact falls in the window its rows count against', async ($, on) => {
+  const { window } = engine(on, () => 88_223)
+  // A 1M model window, with auto-compact working in a 400k compaction window.
+  window.value = 1_000_000
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  // The Now tab measures against the model's window.
+  expect((await ui.find({ key: 'context' }))?.text).toContain('compacts at 37%')
+  await ui.press({ key: 'whats-filling' })
+  const rows = (await ui.find({ key: 'rows' }))?.text ?? ''
+  expect(rows).toContain('88.2k of 400k')
+  expect(rows).toContain('280k free · compacts at 92%')
+  await ui.unmount()
 })
