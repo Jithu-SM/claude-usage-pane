@@ -4036,3 +4036,21 @@ test("a compaction's own model call isn't counted as a running workflow's agents
   expect(section).toContain('agents used 631k tokens')
   await ui.unmount()
 })
+
+test('a pane you closed stays closed when the mod reloads; one you opened comes back', async ($, on) => {
+  const { panes } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect(panes.opens).toBe(1)
+  // Closed from the right-click menu, then the mod reloads: session.start runs again.
+  const menu = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'ContextMenu', props: {} } as never)
+  await menu.press({ key: 'usage-pane' })
+  await menu.unmount()
+  expect(panes.closes).toBe(1)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect(panes.opens).toBe(1)
+  // Opened again with /usage-pane: a reload keeps it open.
+  await $.command.run({ command: 'usage-pane', args: '' } as never)
+  expect(panes.opens).toBe(2)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  expect(panes.opens).toBe(3)
+})

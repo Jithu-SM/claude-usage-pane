@@ -430,6 +430,8 @@ declare module 'claude-code' {
       controls: Shaped<Controls>
       tick: number
       paneOpen: boolean
+      /** Closed by the person (or the chip, menu or command for them): a reload leaves it closed. */
+      paneClosed: boolean
     }
   }
 }

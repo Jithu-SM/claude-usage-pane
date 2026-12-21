@@ -4,6 +4,7 @@ import type {
   BuiltinToolResults,
   Color,
   EngineInterface,
+  PaneCloseInput,
   PromptSubmitInput,
   PromptSubmitResult,
   Register,
@@ -252,6 +253,7 @@ const backgroundAtom = atom(
   { shape: 'background-3' },
 )
 const paneOpenAtom = atom({ plugin: 'usage-pane', key: 'paneOpen' } as const, false)
+const paneClosedAtom = atom({ plugin: 'usage-pane', key: 'paneClosed' } as const, false)
 const paneTabAtom = atom({ plugin: 'usage-pane', key: 'paneTab' } as const, 'now')
 const contentsAtom = atom({ plugin: 'usage-pane', key: 'contents' } as const, null as ContextContents | null, {
   shape: 'context-contents-1',
@@ -304,6 +306,7 @@ const MODEL_COLORS = PROJECT_COLORS
 async function openPane($: EngineInterface): Promise<void> {
   const { isPlaced } = await $.ui.open({ id: PANE, title: 'Usage' })
   await update($, paneOpenAtom, () => isPlaced)
+  await update($, paneClosedAtom, () => false)
 }
 
 /** Open the pane, or close it when it's already on screen. */
@@ -312,6 +315,7 @@ async function togglePane($: EngineInterface): Promise<void> {
   if (pane?.isPlaced && pane.isShown) {
     await $.ui.close({ id: PANE })
     await update($, paneOpenAtom, () => false)
+    await update($, paneClosedAtom, () => true)
   } else {
     await openPane($)
     await quietly(() => refreshContentsIfShown($))
@@ -2015,7 +2019,10 @@ export const register: Register = on => {
         description: 'Save your usage history (60 days, by project and model) to a CSV file for a spreadsheet',
       }),
     )
-    void openPane($).catch(() => undefined)
+    // Opened as the session starts; after a reload, only if it wasn't closed.
+    void (async () => {
+      if (!(await read($, paneClosedAtom))) await openPane($)
+    })().catch(() => undefined)
 
     await quietly(() => carryOver($))
     await quietly(async () => {
@@ -2128,7 +2135,12 @@ export const register: Register = on => {
 
   on('ui.close', async ($, e, next) => {
     const result = await next(e)
-    if (e.id === PANE) await update($, paneOpenAtom, () => false)
+    if (e.id === PANE) {
+      await update($, paneOpenAtom, () => false)
+      // Closed on purpose, not by the engine unloading: a reload doesn't bring it back.
+      const origin = e.origin as PaneCloseInput['origin'] | undefined
+      if (origin?.kind !== 'unload') await update($, paneClosedAtom, () => true)
+    }
 
     return result
   })
