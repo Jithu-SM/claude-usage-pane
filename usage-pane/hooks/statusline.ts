@@ -1,5 +1,5 @@
 import type { Fill, Limit, WarnLevels } from '../types'
-import { contextToneOf, duration, toneOf, type Tone } from './format'
+import { compactPercentOf, contextToneOf, duration, toneOf, type Tone } from './format'
 
 // The terminal's status line: the context and the 5-hour limit, for people who never open the
 // pane. The weekly limit joins once it reaches its amber level.
@@ -23,7 +23,7 @@ export type StatusInput = {
 export function statusParts(input: StatusInput, form: StatusForm): StatusPart[] {
   const { fill, limits, contextWarn, limitWarn, now } = input
   if (fill === null || fill.percent === null) return []
-  const compactPercent = fill.compactAt !== null ? Math.round((fill.compactAt / fill.window) * 100) : null
+  const compactPercent = compactPercentOf(fill)
   const parts: StatusPart[] = [
     {
       label: form === 'long' ? 'Context ' : form === 'medium' ? 'ctx ' : '',

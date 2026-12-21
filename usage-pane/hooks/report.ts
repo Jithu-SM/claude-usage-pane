@@ -14,7 +14,7 @@ import type {
 } from '../types'
 import { shortPath, toolName } from './contents'
 import { rankedTally } from './sessiontools'
-import { alertMark, compact, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
+import { alertMark, compact, compactPercentOf, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
 import { aboutDuration, forecastOf } from './forecast'
 import { agentCount, agentModelName, sumTokens, usedBy } from './models'
 import { amountText, type BudgetStatus } from './budget'
@@ -150,10 +150,8 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 
 function contextLine(fill: Fill | null): string | null {
   if (fill === null || fill.tokens === null) return null
-  const compactAt =
-    fill.compactAt !== null && fill.window > 0
-      ? `auto-compact at ${Math.round((fill.compactAt / fill.window) * 100)}%`
-      : 'auto-compact off'
+  const compactPercent = compactPercentOf(fill)
+  const compactAt = compactPercent !== null ? `auto-compact at ${compactPercent}%` : 'auto-compact off'
 
   return `${compact(fill.tokens)} of ${compact(fill.window)} (${fill.percent ?? 0}%), ${compactAt}`
 }

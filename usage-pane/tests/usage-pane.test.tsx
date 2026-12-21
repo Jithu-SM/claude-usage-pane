@@ -3,7 +3,7 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 import { fitLabel, shortPath, targetOf, toolName } from '../hooks/contents'
-import { compact, dayKey, modelLabel, projectName, snippet, usd } from '../hooks/format'
+import { compact, compactPercentOf, dayKey, modelLabel, projectName, snippet, usd } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
@@ -4117,4 +4117,17 @@ test("each session's cache reminder has its own key, so sessions don't replace o
   await $.turn.start({ text: 'go on', turnId: 't1' })
   expect(cancelled).toContain('cache-expiry-sess-a1')
   expect(cancelled).not.toContain('cache-expiry')
+})
+
+test('where auto-compact runs, guarded against a window not yet known', async ($, on) => {
+  expect(compactPercentOf({ compactAt: 368_000, window: 400_000 })).toBe(92)
+  expect(compactPercentOf({ compactAt: null, window: 400_000 })).toBeNull()
+  expect(compactPercentOf({ compactAt: 368_000, window: 0 })).toBeNull()
+  // The pane and the status line with a zero window: no Infinity anywhere.
+  const { window } = engine(on, () => 0)
+  window.value = 0
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'terminal', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  expect(JSON.stringify(await ui.drawn())).not.toMatch(/Infinity|NaN/)
+  await ui.unmount()
 })

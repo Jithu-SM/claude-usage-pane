@@ -53,6 +53,7 @@ import {
   alertMark,
   barParts,
   compact,
+  compactPercentOf,
   contextToneOf,
   cronLabel,
   dayKey,
@@ -655,10 +656,7 @@ async function refreshContentsIfShown($: EngineInterface, staleMs = 0): Promise<
 
 function contextColor(fill: Fill | null, levels: WarnLevels | null): Color {
   if (fill === null || fill.percent === null) return 'claude'
-  const compactPercent =
-    fill.compactAt !== null ? Math.round((fill.compactAt / fill.window) * 100) : null
-
-  return contextToneOf(fill.percent, compactPercent, levels) ?? 'claude'
+  return contextToneOf(fill.percent, compactPercentOf(fill), levels) ?? 'claude'
 }
 
 // ---------------------------------------------------------------------------
@@ -1262,8 +1260,7 @@ async function checkContext($: EngineInterface, fill: Fill): Promise<void> {
   })
 
   if (isNew) {
-    const compactPercent =
-      fill.compactAt !== null && fill.window > 0 ? Math.round((fill.compactAt / fill.window) * 100) : null
+    const compactPercent = compactPercentOf(fill)
     const tail =
       compactPercent !== null ? ` · auto-compact at ${compactPercent}%` : ' · auto-compact is off, consider /compact'
     await raiseAlert($, `Context ${percent}% full${tail}`, percent >= 90 ? 'error' : 'warning')
@@ -2958,10 +2955,7 @@ export const register: Register = on => {
     }
 
     const percent = fill?.percent ?? 0
-    const compactPercent =
-      fill !== null && fill.compactAt !== null
-        ? Math.round((fill.compactAt / fill.window) * 100)
-        : null
+    const compactPercent = fill !== null ? compactPercentOf(fill) : null
     const display = await read($, displayAtom)
     const contextTone: Tone = contextToneOf(percent, compactPercent, display.contextWarn)
     const accent: Color = contextTone ?? 'claude'

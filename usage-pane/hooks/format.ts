@@ -1,4 +1,4 @@
-import type { BgTask, WarnLevels } from '../types'
+import type { BgTask, Fill, WarnLevels } from '../types'
 
 const UNITS: readonly [number, string][] = [
   [1_000_000, 'M'],
@@ -36,6 +36,11 @@ export function duration(ms: number): string {
   if (h < 24) return `${h}h ${m % 60}m`
 
   return `${Math.floor(h / 24)}d ${h % 24}h`
+}
+
+/** Where auto-compact runs, as a share of the window; null when it's off or the window isn't known. */
+export function compactPercentOf(fill: Pick<Fill, 'compactAt' | 'window'>): number | null {
+  return fill.compactAt !== null && fill.window > 0 ? Math.round((fill.compactAt / fill.window) * 100) : null
 }
 
 /** "$0.04", "$3.20", "$120" */

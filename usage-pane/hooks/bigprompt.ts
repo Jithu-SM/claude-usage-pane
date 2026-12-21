@@ -1,5 +1,5 @@
 import type { Fill } from '../types'
-import { compact } from './format'
+import { compact, compactPercentOf } from './format'
 
 // A heads-up before a big prompt: what it adds to the context, as a share of the window, and how
 // close that takes the conversation to auto-compact. Mods get no token counter, so the size is
@@ -57,7 +57,7 @@ export function bigPromptOf(tokens: number, fill: Fill | null, minShare: number)
   const share = (tokens / fill.window) * 100
   if (share < minShare) return null
   const after = fill.tokens !== null ? Math.round(((fill.tokens + tokens) / fill.window) * 100) : null
-  const compactPercent = fill.compactAt !== null ? Math.round((fill.compactAt / fill.window) * 100) : null
+  const compactPercent = compactPercentOf(fill)
   const reaches = after !== null && (after >= 100 || (compactPercent !== null && after >= compactPercent))
 
   return {
