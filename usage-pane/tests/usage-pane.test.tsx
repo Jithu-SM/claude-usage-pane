@@ -3590,3 +3590,20 @@ test('figures rounded up into the next unit', () => {
   ])
   expect([aboutDuration(53 * 60 * MIN), aboutDuration((71 * 60 + 40) * MIN)]).toEqual(['2d 5h', '3d'])
 })
+
+test('the cache reads cold once its expiry passes with no reply since', async ($, on) => {
+  const { clock } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const sessionText = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'session' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  expect(await sessionText()).toContain('Cache warm · expires in 4m')
+  await clock.advance(5 * MINUTE)
+  const text = await sessionText()
+  expect(text).toContain('Cache cold')
+  expect(text).not.toContain('Cache warm')
+})

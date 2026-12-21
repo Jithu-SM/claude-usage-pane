@@ -2876,6 +2876,8 @@ export const register: Register = on => {
 
     const totalIn = totals.input + totals.cached
     const cacheLeft = cache !== null && cache.expiresAt !== null ? cache.expiresAt - now : null
+    // Warm as last measured, until the time it expires passes with no reply since.
+    const isCacheWarm = cache !== null && cache.isWarm && (cacheLeft === null || cacheLeft > 0)
 
     const history = await read($, historyAtom)
     const historyPending = await read($, historyPendingAtom)
@@ -3868,9 +3870,9 @@ export const register: Register = on => {
         </Text>
         {cache !== null ? (
           <Text size="footnote" tabular wrap="wrap">
-            <Text color={cache.isWarm ? 'success' : 'warning'}>{cache.isWarm ? 'Cache warm' : 'Cache cold'}</Text>
+            <Text color={isCacheWarm ? 'success' : 'warning'}>{isCacheWarm ? 'Cache warm' : 'Cache cold'}</Text>
             <Text dimColor>
-              {cache.isWarm && cacheLeft !== null && cacheLeft > 0
+              {isCacheWarm && cacheLeft !== null && cacheLeft > 0
                 ? ` · expires in ${duration(cacheLeft)}`
                 : ` · ${cache.ttl} TTL`}
             </Text>
