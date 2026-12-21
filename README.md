@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.20. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.21. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -180,7 +180,7 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
     - **When I've left** (the default): no pop-up in the session, only the notification. Where Claude Code can book it with an app that knows you're back, it's dropped if you return first.
     - **Always:** a pop-up in the session too.
     - **Off.**
-  - **As notifications:** on by default, separately from the alerts' System notification switch. Turned off, reminders are pop-ups in the session only.
+  - **As notifications:** on by default, separately from the alerts' System notification switch. Turned off, reminders are pop-ups in the session only, a "When I've left" cache reminder included.
   - **Test notification** sends one straight away and says how it went, or why it couldn't. Notifications follow Claude Code's own notification setting: if that's off, none are sent.
 - **How notifications reach you**, for reminders and for the alerts' **System notification** switch: through Claude Code's own channel first. The desktop app doesn't take notifications from mods yet, and a terminal bell shows no text, so in those cases the mod uses your system's own notifier:
   - **macOS:** `osascript`. Notifications show as coming from Script Editor; allow them in System Settings → Notifications if none appear.

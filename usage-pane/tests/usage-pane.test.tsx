@@ -3819,3 +3819,17 @@ test('in a terminal, turning notifications off after the reset reminder was arme
   expect(toasts).toContain('⏰ Your 5-hour limit has reset. It had reached 100%.')
   expect(notices).toEqual([])
 })
+
+test('with notifications off, a "When I\'ve left" cache reminder pops up in the session', async ($, on) => {
+  const { clock, notifyAnswer, runs, toasts, notices, stored, booked } = engine(on, () => 88_223)
+  notifyAnswer.value = { isSent: false, reason: 'no-surface' }
+  stored.set('alerts', { cacheReminder: 'away', remindNotify: false })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const expiresAt = clock.now() + 5 * 60_000
+  await $.session.measure(measuredWith(88_223, 10, clock.now() + 3_600_000, { ttl: '5m', expiresAt }))
+  await clock.advance(4 * 60_000 + 1_000)
+  expect(toasts).toContain('⏰ The prompt cache expires in 1 minute. Reply before then to keep 88.2k tokens cached.')
+  expect(booked).toEqual([])
+  expect(notices).toEqual([])
+  expect(runs.some(argv => String(argv.at(-1)).includes('prompt cache'))).toBe(false)
+})

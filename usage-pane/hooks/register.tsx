@@ -1878,6 +1878,9 @@ async function cacheIsDue($: EngineInterface, booked: string, text: string): Pro
     const sent = await notifyNow($, text)
     // Nothing could send it: a pop-up, so it isn't lost. Notifications turned off stay off.
     if (!sent.isSent && sent.reason !== 'disabled' && sent.reason !== 'refused') await remind($, text, false)
+  } else if (!isBooked) {
+    // "As notifications" is off: reminders are pop-ups in the session, this one too.
+    await remind($, text, false)
   }
 }
 
