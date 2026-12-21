@@ -2,6 +2,12 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.15] - 2026-12-21
+
+### Fixed
+
+- **`/loop` wake-ups were garbled after a reply.** At the end of each reply, the pane checks its wake-ups against the list the engine keeps. That list names a ScheduleWakeup (`/loop`) under an id and prompt of its own, so the wake-up lost its reason and time. It showed the raw loop prompt with a date in place of "in 4m". Stopping the loop then left it on the list until the next reply. The pane now recognises the loop's entry and keeps its reason and time.
+
 ## [1.7.14] - 2026-12-21
 
 ### Fixed
@@ -366,6 +372,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.15]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.14...v1.7.15
 [1.7.14]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.13...v1.7.14
 [1.7.13]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.12...v1.7.13
 [1.7.12]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.11...v1.7.12

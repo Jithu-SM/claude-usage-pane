@@ -2313,11 +2313,23 @@ export const register: Register = on => {
         const tasks = b.tasks.map(t =>
           isTaskRunning(t) && !ids.has(t.id) ? { ...t, status: 'completed', endedAt: now } : t,
         )
-        const wakeups: Wakeup[] = (e.session_crons ?? []).map(c => {
-          const old = b.wakeups.find(w => w.id === c.id) ?? b.wakeups.find(w => w.prompt === c.prompt)
+        const claimed = new Set<string>()
+        const crons = e.session_crons ?? []
+        const wakeups: Wakeup[] = crons.map(c => {
+          const free = (w: Wakeup) => !claimed.has(w.id)
+          const old =
+            b.wakeups.find(w => free(w) && w.id === c.id) ??
+            b.wakeups.find(w => free(w) && w.prompt === c.prompt) ??
+            // A ScheduleWakeup (/loop) is listed under an id and prompt of the engine's own:
+            // the one-shot entry no other wake-up claims is it.
+            (c.recurring || crons.some(o => o.id !== c.id && !o.recurring && !b.wakeups.some(w => w.id === o.id))
+              ? undefined
+              : b.wakeups.find(w => free(w) && w.id === LOOP_WAKEUP))
+          if (old !== undefined) claimed.add(old.id)
 
           return {
-            id: c.id,
+            // The loop's own id stays, so stopping or replacing it finds it.
+            id: old?.id === LOOP_WAKEUP ? LOOP_WAKEUP : c.id,
             schedule: old?.schedule ?? c.schedule,
             recurring: c.recurring,
             prompt: old?.prompt ?? c.prompt,

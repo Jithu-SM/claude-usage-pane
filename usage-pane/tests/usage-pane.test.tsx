@@ -3637,3 +3637,38 @@ test('in screen reader mode, background tasks and wake-ups say their status in w
   expect(text).toContain('completed: Shell Run tests')
   expect(text).not.toContain('✓')
 })
+
+test('a /loop wake-up keeps its time and reason when the end-of-reply list names it differently', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const call = (tool: string, input: object) => $.tool.call({ tool, ...input, tool_use_id: `toolu_${tool}` } as never)
+  await call('CronCreate', { cron: '0 9 * * 1-5', prompt: 'Morning standup notes', recurring: true })
+  await call('ScheduleWakeup', { delaySeconds: 240, reason: 'Check the CI run', prompt: '<<autonomous-loop-dynamic>>' })
+  const section = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'background' }))?.text ?? ''
+    await ui.unmount()
+
+    return text
+  }
+  // The engine lists the loop under its own id, with the prompt it will submit.
+  await $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [],
+    session_crons: [
+      { id: 'cron-77', schedule: '0 9 * * 1-5', recurring: true, prompt: 'Morning standup notes' },
+      { id: 'cron-91', schedule: '34 15 21 12 *', recurring: false, prompt: '<<autonomous-loop-dynamic>>' },
+    ],
+  } as never)
+  let text = await section()
+  expect(text).toContain('Check the CI run')
+  expect(text).toContain('in 4m')
+  expect(text).toContain('Morning standup notes')
+  expect(text).not.toContain('autonomous-loop')
+
+  // Stopping the loop takes it off the list.
+  await call('ScheduleWakeup', { stop: true })
+  text = await section()
+  expect(text).not.toContain('Check the CI run')
+  expect(text).toContain('Morning standup notes')
+})
