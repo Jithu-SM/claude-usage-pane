@@ -342,6 +342,41 @@ export type ContextContents = {
   items: ContextItem[]
 }
 
+/** One tool's calls over the whole session. */
+export type ToolTally = {
+  tool: string
+  /** Estimated tokens of its calls and their results. */
+  tokens: number
+  count: number
+  /** How much of `tokens` a compaction has cleared from the context. */
+  cleared: number
+}
+
+/** Calls to one target (a file, a command, a search) over the whole session. */
+export type TargetTally = ToolTally & { label: string }
+
+/** Tool use over the whole session, counted as each call finishes and kept with the conversation. */
+export type SessionTools = {
+  /** When counting began. */
+  since: number
+  /** Counting began mid-session, from what the context held then. */
+  isSeeded: boolean
+  /** The main conversation's calls. */
+  calls: number
+  tokens: number
+  /** Tokens compactions have cleared from the context, and how many there were. */
+  cleared: number
+  compactions: number
+  tools: ToolTally[]
+  /** The heaviest targets. */
+  targets: TargetTally[]
+  /** Subagents' own calls, which ran in their own contexts. */
+  agents: { calls: number; tokens: number }
+}
+
+/** What the Context tab shows: the context now, or tool use over the whole session. */
+export type ContextView = 'now' | 'session'
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-pane': {
@@ -368,6 +403,8 @@ declare module 'claude-code' {
       lastReport: Shaped<SavedReport | null>
       lastExport: Shaped<SavedReport | null>
       draftTokens: number | null
+      sessionTools: Shaped<SessionTools | null>
+      contextView: ContextView
       totals: Shaped<Totals>
       costUsd: number | null
       costGuessed: boolean

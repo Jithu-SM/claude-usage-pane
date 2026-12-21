@@ -7,7 +7,10 @@ import type {
   PromptSubmitInput,
   PromptSubmitResult,
   Register,
+  SessionMessage,
   SessionUsage,
+  ToolCallInput,
+  ToolCallResult,
   TurnUsage,
   UiNotifyResult,
 } from 'claude-code'
@@ -22,6 +25,7 @@ import type {
   Cache,
   Category,
   ContextContents,
+  ContextView,
   Controls,
   DayUsage,
   DisplaySettings,
@@ -40,6 +44,7 @@ import type {
   PromptRow,
   PromptUsage,
   SavedReport,
+  SessionTools,
   WarnLevels,
   Wakeup,
 } from '../types'
@@ -68,7 +73,8 @@ import {
   windowLabel,
   type Tone,
 } from './format'
-import { PATH_TOOLS, contentsOf, fitLabel, shortPath, toolName } from './contents'
+import { CHARS_PER_TOKEN, PATH_TOOLS, callsOf, contentsOf, fitLabel, shortPath, targetOf, toolName } from './contents'
+import { callTokens, compacted, emptyTally, rankedTally, withAgentCall, withCall } from './sessiontools'
 import { notSentReason, systemNotifyCommand, type Platform } from './notify'
 import { aboutDuration, forecastOf, forecastText, forecastTone, trackReading } from './forecast'
 import {
@@ -181,6 +187,12 @@ const DEFAULT_ALERTS: AlertSettings = {
 const alertSettingsAtom = atom({ plugin: 'usage-pane', key: 'alertSettings' } as const, DEFAULT_ALERTS, {
   shape: 'alert-settings-4',
 })
+/** Tool use over the whole session, kept with the conversation. */
+const sessionToolsAtom = atom({ plugin: 'usage-pane', key: 'sessionTools' } as const, null as SessionTools | null, {
+  shape: 'session-tools-1',
+})
+/** What the Context tab shows. */
+const contextViewAtom = atom({ plugin: 'usage-pane', key: 'contextView' } as const, 'now' as ContextView)
 /** The prompt box's draft, estimated in tokens; null while it's small or empty. */
 const draftAtom = atom({ plugin: 'usage-pane', key: 'draftTokens' } as const, null as number | null)
 const alertStateAtom = atom(
@@ -305,6 +317,69 @@ async function orNull<T>(work: () => Promise<T>): Promise<T | null> {
   }
 }
 
+/** The folders paths are shown relative to: the session's directory and its project root. */
+async function basesOf($: EngineInterface): Promise<string[]> {
+  return [await orNull(() => $.session.cwd()), await orNull(() => $.session.root())].filter(
+    (b): b is string => typeof b === 'string' && b !== '',
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Tool use over the whole session
+
+/** The keys a tool call carries beside the tool's own arguments. */
+const NOT_ARGS = new Set(['tool', 'tool_use_id', 'agentId', 'consent', 'requestMeta'])
+
+function argsOf(e: ToolCallInput): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(e).filter(([key]) => !NOT_ARGS.has(key)))
+}
+
+/** Adds a finished call to the session's tally: the main conversation's, or the subagents' line. */
+async function countToolCall($: EngineInterface, e: ToolCallInput, result: ToolCallResult): Promise<void> {
+  const args = argsOf(e)
+  const tokens = callTokens(args, result.deny ?? result.text, result.result)
+  const now = await $.clock.now()
+  if (e.agentId !== undefined) {
+    await update($, sessionToolsAtom, t => withAgentCall(t ?? emptyTally(now), tokens), { lasts: 'transcript' })
+
+    return
+  }
+  const { label } = targetOf(e.tool, args, await basesOf($))
+  await update($, sessionToolsAtom, t => withCall(t ?? emptyTally(now), { tool: e.tool, label, tokens }), {
+    lasts: 'transcript',
+  })
+}
+
+/** A session with no tally yet starts one, from the calls already in the context. */
+async function seedSessionTools($: EngineInterface): Promise<void> {
+  if ((await read($, sessionToolsAtom)) !== null) return
+  const calls = callsOf(await $.session.messages({ as: 'api' }), await basesOf($))
+  const now = await $.clock.now()
+  const seeded = calls.reduce(
+    (t, c) => withCall(t, { tool: c.tool, label: c.label, tokens: Math.max(1, Math.round(c.chars / CHARS_PER_TOKEN)) }),
+    emptyTally(now, calls.length > 0),
+  )
+  await update($, sessionToolsAtom, t => t ?? seeded, { lasts: 'transcript' })
+}
+
+/** After a compaction of the main conversation: what it cleared, less the calls it kept. */
+async function markCompacted($: EngineInterface, kept: readonly SessionMessage[]): Promise<void> {
+  const bases = await basesOf($)
+  const calls = kept.flatMap(m =>
+    (m.toolUses ?? []).map(u => ({
+      tool: u.tool,
+      label: targetOf(u.tool, u.input, bases).label,
+      tokens: callTokens(u.input, u.text, u.result),
+    })),
+  )
+  await update($, sessionToolsAtom, t => (t === null ? t : compacted(t, calls)), { lasts: 'transcript' })
+}
+
+async function showContextView($: EngineInterface, view: ContextView): Promise<void> {
+  await update($, contextViewAtom, () => view)
+  if (view === 'now') await quietly(() => refreshContents($))
+}
+
 /** The reading in progress, so that two never run at once. */
 let contentsRun: Promise<void> | null = null
 
@@ -314,9 +389,7 @@ async function refreshContents($: EngineInterface): Promise<void> {
   contentsRun = (async () => {
     const usage = await $.session.usage({ breakdown: 'summary' })
     const messages = await $.session.messages({ as: 'api' })
-    const bases = [await orNull(() => $.session.cwd()), await orNull(() => $.session.root())].filter(
-      (b): b is string => typeof b === 'string' && b !== '',
-    )
+    const bases = await basesOf($)
     const now = await $.clock.now()
     const contents = contentsOf(messages, usage.context.breakdown ?? null, bases, now)
     await update($, contentsAtom, () => contents)
@@ -357,6 +430,7 @@ async function saveReport($: EngineInterface): Promise<string> {
     agents: await read($, agentsAtom),
     background: await read($, backgroundAtom),
     contents: await read($, contentsAtom),
+    sessionTools: await read($, sessionToolsAtom),
     alerts: (await read($, alertStateAtom)).recent,
   })
   const dir = reportsDir(info?.transcriptPath || null, root)
@@ -1763,6 +1837,7 @@ export const register: Register = on => {
       await update($, budgetsAtom, () => saved)
     })
     await quietly(() => refreshAll($))
+    await quietly(() => seedSessionTools($))
     // A reload starts its timers over: book again what the module held.
     await quietly(() => armCacheReminder($))
     await quietly(async () => {
@@ -2325,6 +2400,15 @@ export const register: Register = on => {
     return bigPromptAtSubmit($, e, next)
   })
 
+  // Every call, counted as it finishes for the whole-session view: compaction later clears
+  // it from what the engine lets mods read.
+  on('tool.call', async ($, e, next) => {
+    const result = await next(e)
+    await quietly(() => countToolCall($, e, result))
+
+    return result
+  })
+
   // A big prompt: a row above the terminal's prompt box while it's drafted, for what can be
   // measured there (typed text, short pastes, @ files). A long paste shows only as a placeholder,
   // and the desktop app's box is its own, so those are measured as the prompt is sent.
@@ -2368,6 +2452,10 @@ export const register: Register = on => {
 
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
+    const kept = result.messages
+    if (e.agentId === undefined && e.trigger !== 'precompute' && kept !== undefined) {
+      await quietly(() => markCompacted($, kept))
+    }
     await quietly(() => refreshAll($))
 
     return result
@@ -2553,6 +2641,8 @@ export const register: Register = on => {
     const alertState = await read($, alertStateAtom)
     const tab = await read($, paneTabAtom)
     const contents = await read($, contentsAtom)
+    const contextView = await read($, contextViewAtom)
+    const sessionTools = contextView === 'session' ? await read($, sessionToolsAtom) : null
     const lastReport = await read($, lastReportAtom)
     const lastExport = await read($, lastExportAtom)
     const byModel = modelBreakdown({
@@ -3693,6 +3783,107 @@ export const register: Register = on => {
 
     // The Context tab: the /context categories, then the tool calls and results that fill the
     // conversation, heaviest first, so it's clear what compacting would clear.
+    const contextViewSelect = (
+      <Select
+        key="context-view"
+        label="Show"
+        value={contextView}
+        options={[
+          { value: 'now', label: 'Now' },
+          { value: 'session', label: 'Whole session' },
+        ]}
+        onSelect={value => showContextView($, value === 'session' ? 'session' : 'now')}
+      />
+    )
+
+    const sessionSection = () => {
+      const t = sessionTools
+      if (t === null || (t.calls === 0 && t.agents.calls === 0)) {
+        return (
+          <Box key="session-tools" flexDirection="column">
+            {heading('WHOLE SESSION')}
+            <Text dimColor italic wrap="wrap">
+              No tool calls yet this session
+            </Text>
+          </Box>
+        )
+      }
+      const { tools, targets } = rankedTally(t)
+      const named = tools.slice(0, 4)
+      const others = tools.slice(4)
+      const othersTokens = others.reduce((n, x) => n + x.tokens, 0)
+      const byTool = [
+        ...named.map(x => `${toolName(x.tool)} ${compact(x.tokens)}`),
+        ...(others.length > 0 ? [`${others.length} more ${compact(othersTokens)}`] : []),
+      ].join(' · ')
+      const notes = [
+        t.compactions > 0
+          ? `${t.compactions === 1 ? 'A compaction' : `${t.compactions} compactions`} cleared ${compact(t.cleared)} of this. Dimmed entries are no longer in the context.`
+          : t.calls > 0
+            ? 'Nothing has been compacted yet, so all of this is still in the context.'
+            : null,
+        t.isSeeded ? `Counting began at ${clockTime(t.since)}, from what the context held then.` : null,
+        t.agents.calls > 0
+          ? `Subagents' own tools read another ${compact(t.agents.tokens)} in ${t.agents.calls} ${t.agents.calls === 1 ? 'call' : 'calls'}, outside this conversation.`
+          : null,
+        'Sizes are estimates, at about 4 characters per token.',
+      ].filter((n): n is string => n !== null)
+
+      return (
+        <Box key="session-tools" flexDirection="column" gap={1}>
+          <Box key="session-calls" flexDirection="column">
+            {heading(
+              'WHOLE SESSION',
+              `${compact(t.tokens)} · ${t.calls} ${t.calls === 1 ? 'call' : 'calls'} · since ${clockTime(t.since)}`,
+            )}
+            {t.calls === 0 ? (
+              <Text dimColor italic wrap="wrap">
+                No tool calls in this conversation yet
+              </Text>
+            ) : (
+              <Box flexDirection="column">
+                <Text size="footnote" tabular dimColor wrap="wrap">
+                  {byTool}
+                </Text>
+                <Box key="session-items" flexDirection="column" marginTop={1}>
+                  {targets.slice(0, ITEMS_SHOWN).map((item, i) => {
+                    const name = toolName(item.tool)
+                    const isCleared = item.cleared >= item.tokens
+                    const times =
+                      item.count > 1 ? (isScreenReader ? ` · ${item.count} times` : ` ×${item.count}`) : ''
+                    const gone = isCleared && isScreenReader ? ' · cleared' : ''
+                    const room = Math.max(8, cells - 7 - name.length - times.length - gone.length)
+                    const label = fitLabel(item.label, room, PATH_TOOLS.has(item.tool))
+
+                    return (
+                      <Box key={`session-item-${i}`} flexDirection="row" gap={1}>
+                        <Text mono tabular bold={!isCleared} dimColor={isCleared}>
+                          {compact(item.tokens).padStart(5)}
+                        </Text>
+                        <Text wrap="truncate-end" dimColor={isCleared}>
+                          <Text dimColor>{name}</Text>
+                          {label !== '' ? <Text>{` ${label}`}</Text> : null}
+                          {times !== '' ? <Text dimColor>{times}</Text> : null}
+                          {gone !== '' ? <Text dimColor>{gone}</Text> : null}
+                        </Text>
+                      </Box>
+                    )
+                  })}
+                </Box>
+              </Box>
+            )}
+          </Box>
+          <Box key="session-notes" flexDirection="column">
+            {notes.map((note, i) => (
+              <Text key={`session-note-${i}`} size="footnote" dimColor wrap="wrap">
+                {note}
+              </Text>
+            ))}
+          </Box>
+        </Box>
+      )
+    }
+
     const contentsSection = () => {
       if (contents === null) {
         return (
@@ -3823,7 +4014,8 @@ export const register: Register = on => {
         {tabBar}
         {tab === 'context' ? (
           <Box key="tab-context" flexDirection="column" gap={1}>
-            {contentsSection()}
+            {contextViewSelect}
+            {contextView === 'session' ? sessionSection() : contentsSection()}
           </Box>
         ) : tab === 'history' ? (
           <Box key="tab-history" flexDirection="column" gap={1}>

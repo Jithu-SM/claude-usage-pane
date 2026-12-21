@@ -2,6 +2,16 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [1.7.0] - 2026-12-21
+
+### Added
+
+- **Whole session view** in the Context tab. Switch **Show** to **Whole session** to see which tools and files cost the most over the whole session, including what compaction has since cleared.
+  - Each tool call is counted as it finishes, since Claude Code lets mods read only the conversation since the last compaction.
+  - Entries a compaction cleared are dimmed. Subagents' own tool use gets one line of its own.
+  - The count is kept with the conversation, so it survives a reload, a resume and a fork.
+- The usage report has a **Tool use over the whole session** section.
+
 ## [1.6.0] - 2026-12-21
 
 ### Added
@@ -272,6 +282,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[1.7.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.3.0...v1.4.0

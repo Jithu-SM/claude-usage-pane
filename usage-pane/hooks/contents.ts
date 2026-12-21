@@ -11,9 +11,9 @@ export type Message = { role: string; content: readonly Block[] }
 /** The tools whose label is a file path, which keeps its end when cut. */
 export const PATH_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
 
-const CHARS_PER_TOKEN = 4
+export const CHARS_PER_TOKEN = 4
 /** What an image or a document in a tool result is reckoned at, in tokens. */
-const MEDIA_TOKENS = 1_600
+export const MEDIA_TOKENS = 1_600
 /** Targets kept, heaviest first. */
 const ITEMS_KEPT = 12
 const LABEL_MAX = 160
@@ -176,6 +176,29 @@ export function rowsOf(breakdown: SessionContextBreakdown | null): ContextRow[] 
     .sort((a, b) => b.tokens - a.tokens)
 }
 
+/** One tool call in the conversation: what it worked on, and how much it and its result hold. */
+export type CallSize = { tool: string; key: string; label: string; chars: number }
+
+/** Each tool call in the conversation with its result, in order. */
+export function callsOf(messages: readonly Message[], bases: readonly string[]): CallSize[] {
+  const byId = new Map<string, CallSize>()
+  const calls: CallSize[] = []
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+        const call = { tool: block.name, ...targetOf(block.name, block.input, bases), chars: JSON.stringify(block.input ?? {}).length }
+        byId.set(block.id, call)
+        calls.push(call)
+      } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+        const call = byId.get(block.tool_use_id)
+        if (call !== undefined) call.chars += charsOf(block.content)
+      }
+    }
+  }
+
+  return calls
+}
+
 /**
  * What fills the context: each tool call and its result in the live conversation, grouped by
  * what it worked on (a file read three times is one item), heaviest first.
@@ -189,21 +212,7 @@ export function contentsOf(
   bases: readonly string[],
   at: number,
 ): ContextContents {
-  type Call = { tool: string; key: string; label: string; chars: number }
-  const byId = new Map<string, Call>()
-  const calls: Call[] = []
-  for (const message of messages) {
-    for (const block of message.content) {
-      if (block.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
-        const call = { tool: block.name, ...targetOf(block.name, block.input, bases), chars: JSON.stringify(block.input ?? {}).length }
-        byId.set(block.id, call)
-        calls.push(call)
-      } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
-        const call = byId.get(block.tool_use_id)
-        if (call !== undefined) call.chars += charsOf(block.content)
-      }
-    }
-  }
+  const calls = callsOf(messages, bases)
 
   const estimated = new Map<string, number>()
   for (const call of calls) estimated.set(call.tool, (estimated.get(call.tool) ?? 0) + call.chars / CHARS_PER_TOKEN)

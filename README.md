@@ -2,7 +2,7 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.6.0. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 1.7.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
@@ -103,6 +103,31 @@ which clears these.
 - **Compact now** compacts the conversation. The line above it says how much of the context is tool use.
 
 The tab reads the conversation as the model sees it. After a compaction, a rewind or a `/clear`, it lists only what's still there. While the tab is open, it measures again every 10 seconds and after each reply.
+
+#### Whole session
+
+Switch **Show** at the top of the tab from **Now** to **Whole session** to see which tools and files cost the most over the whole session, including what compaction has since cleared:
+
+```text
+WHOLE SESSION    312k · 148 calls · since 09:42
+Read 120k · Bash 80k · WebFetch 30k · 4 more 12k
+
+  42k Read src/checkout/cart.ts ×6
+  31k Bash npm test ×9
+  18k Read docs/api.md
+  …
+
+3 compactions cleared 210k of this. Dimmed
+entries are no longer in the context.
+Subagents' own tools read another 95k in 31
+calls, outside this conversation.
+```
+
+- **How it counts:** Claude Code only lets mods read the conversation since the last compaction, so the mod counts each tool call as it finishes: its input plus its result as the model read it. Sizes use the same estimate as the Now view, without the scaling to /context.
+- **Compactions:** each one marks what it cleared. Those entries are dimmed (and read as "cleared" for a screen reader).
+- **Subagents:** their own tool calls ran in their own contexts, so they get one line, not entries in the list.
+- **Kept with the conversation:** the count survives a reload, a resume and a fork, and a rewind puts back the count from that point. `/clear` starts it over. The 200 heaviest targets are kept; smaller ones still count in their tool's total.
+- **Sessions already running** when you update start counting from what's in the context then, and say so.
 
 ### History
 
@@ -253,6 +278,7 @@ The report has:
 - **Prompts:** a table with each prompt's first line, start time, tokens, cache share, requests, context growth, time taken and cost.
 - **Agents** and **Background work:** each subagent's type, model, tokens, cost and run time, and what each shell, monitor and workflow cost.
 - **What fills the context:** the Context tab's categories and largest tool results, measured as you save.
+- **Tool use over the whole session:** each tool's tokens, calls and how much compaction cleared, and the largest targets.
 - **Recent alerts.**
 
 It covers the prompts since the mod loaded in this session, up to the last 300. Prompts sent before version 0.14.0 show without their text. If Claude Code's folder can't be found, reports go in `.claude/usage-reports/` inside the project.

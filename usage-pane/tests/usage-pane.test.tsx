@@ -10,6 +10,7 @@ import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } fro
 import { statusParts, visibleWidth, withCommandOutput } from '../hooks/statusline'
 import { csvField, csvText, exportFileName, historyRows } from '../hooks/csv'
 import { bigPromptOf, draftChars, draftWarning, mentionsIn, tokensOfChars } from '../hooks/bigprompt'
+import { TARGETS_KEPT, callTokens, compacted, emptyTally, withAgentCall, withCall } from '../hooks/sessiontools'
 import { fileUrl, reportFileName, reportsDir } from '../hooks/report'
 import { marketplaceOf, marketplaceOfStoreFile, mergeSum, shouldCarryOver, storeFileOf } from '../hooks/handover'
 import { addPrompt, agentModelName, mainCostOf, modelBreakdown, NO_MAIN_MODELS, splitCost, usedBy } from '../hooks/models'
@@ -3056,4 +3057,177 @@ test('big prompt estimates, pastes, mentions and wording', async () => {
   expect(over === null ? '' : draftWarning(over)).toBe(
     "This prompt adds ~320k tokens, 80% of the context: 25% → 105%. That's more than the context window holds.",
   )
+})
+
+// Tool use over the whole session. The conversation the engine helper starts with holds five calls.
+const NOTES = '/Users/me/code/shop/docs/notes.md'
+const OTHER = '/Users/me/code/shop/src/app.ts'
+
+/** Reads answered with 40,000 characters of the notes, 400 of anything else; a web search with 1,200. */
+function readsAnswered(on: On) {
+  on('tool.call', { tool: 'Read' }, ((_: unknown, e: { file_path: string }) => ({
+    result: { type: 'text' },
+    text: 'q'.repeat(e.file_path === NOTES ? 40_000 : 400),
+  })) as never)
+  on('tool.call', { tool: 'WebSearch' }, (() => ({ result: {}, text: 'g'.repeat(1_200) })) as never)
+}
+
+async function sessionView($: Engine) {
+  const ui = await $.ui.mount({
+    plugin: 'usage-pane',
+    surface: 'desktop',
+    component: 'Pane',
+    requestId: 'usage',
+    props: paneProps(),
+  } as never)
+  await ui.press({ key: 'tab-context' })
+  await ui.select({ key: 'context-view', value: 'session' } as never)
+
+  return ui
+}
+
+/** The whole-session entries as drawn: each one's text, and whether it's dimmed as cleared. */
+async function sessionItems(ui: { drawn: () => Promise<unknown>; find: (q: { key: string }) => Promise<{ text: string } | undefined> }) {
+  const tree = await ui.drawn()
+  const items: { text: string; isCleared: boolean }[] = []
+  for (let i = 0; i < 8; i++) {
+    const node = findNode(tree, n => n.props?.key === `session-item-${i}`)
+    if (node === undefined) break
+    const figure = (node.children ?? [])[0] as Drawn | undefined
+    const text = ((await ui.find({ key: `session-item-${i}` }))?.text ?? '').trim()
+    items.push({ text, isCleared: figure?.props?.dimColor === true })
+  }
+
+  return items
+}
+
+test("the Whole session view counts each call as it finishes, and a subagent's apart", async ($, on) => {
+  const { files } = engine(on, () => 88_223)
+  readsAnswered(on)
+  const kept: unknown[] = []
+  on('state.set', { plugin: 'usage-pane', key: 'sessionTools' } as never, ((_: unknown, e: { lasts?: string }, next: (e: unknown) => unknown) => {
+    kept.push(e.lasts)
+
+    return next(e)
+  }) as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await sessionView($)
+
+  // Counting began with the five calls already in the conversation.
+  let text = (await ui.find({ key: 'session-tools' }))?.text ?? ''
+  expect(text).toContain('5 calls · since')
+  expect(text).toContain('Counting began at')
+  expect(text).toContain('Nothing has been compacted yet')
+
+  await $.tool.call({ tool: 'Read', file_path: NOTES, tool_use_id: 'toolu_n1' } as never)
+  await $.tool.call({ tool: 'Read', file_path: NOTES, tool_use_id: 'toolu_n2' } as never)
+  await $.tool.call({ tool: 'WebSearch', query: 'TODO', agentId: 'agent-1', tool_use_id: 'toolu_g1' } as never)
+  text = (await ui.find({ key: 'session-tools' }))?.text ?? ''
+  expect(text).toContain('7 calls')
+  expect(text).toContain("Subagents' own tools read another 304 in 1 call, outside this conversation.")
+  const items = await sessionItems(ui)
+  expect(items[0]).toEqual({ text: '20kRead docs/notes.md ×2', isCleared: false })
+  expect(items.map(i => i.text)).toContain('11kRead src/checkout/cart.ts ×2')
+  // Kept with the conversation, so a resume or a fork brings it back.
+  expect(kept.length).toBeGreaterThan(0)
+  expect(kept.every(l => l === 'transcript')).toBe(true)
+  await ui.unmount()
+
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  const report = [...files.values()].find(t => t.includes('## Tool use over the whole session')) ?? ''
+  expect(report).toContain('Counting began at')
+  expect(report).toContain("Subagents' own tools read another 304 in 1 call.")
+  expect(report).toContain('| Read | ')
+})
+
+test('a compaction marks what it cleared; what it kept and what came after stay in the context', async ($, on) => {
+  engine(on, () => 88_223)
+  readsAnswered(on)
+  const keptRows: unknown[] = []
+  on('session.compact', (() => ({
+    messages: [{ role: 'user', text: 'Summary of the conversation so far', toolUses: [] }, ...keptRows],
+  })) as never)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await sessionView($)
+  const compactNow = (extra: Record<string, unknown> = {}) =>
+    $.session.compact({ trigger: 'manual', messages: [{ role: 'user', text: 'fix the cart', toolUses: [] }], ...extra } as never)
+
+  await $.tool.call({ tool: 'Read', file_path: NOTES, tool_use_id: 'toolu_n1' } as never)
+  await compactNow()
+  await $.tool.call({ tool: 'Read', file_path: OTHER, tool_use_id: 'toolu_o1' } as never)
+  let items = await sessionItems(ui)
+  expect(items.find(i => i.text.includes('docs/notes.md'))?.isCleared).toBe(true)
+  expect(items.find(i => i.text.includes('src/app.ts'))?.isCleared).toBe(false)
+  let text = (await ui.find({ key: 'session-tools' }))?.text ?? ''
+  expect(text).toContain('A compaction cleared 25.2k of this. Dimmed entries are no longer in the context.')
+
+  // A compaction that keeps the app read leaves it in the context.
+  keptRows.push({
+    role: 'assistant',
+    text: '',
+    toolUses: [{ tool_use_id: 'toolu_o1', tool: 'Read', input: { file_path: OTHER }, text: 'q'.repeat(400), result: { type: 'text' } }],
+  })
+  await compactNow()
+  // A precompute installs nothing, and a subagent's compaction is its own context.
+  await compactNow({ trigger: 'precompute' })
+  await compactNow({ agentId: 'agent-1' })
+  items = await sessionItems(ui)
+  expect(items.find(i => i.text.includes('src/app.ts'))?.isCleared).toBe(false)
+  expect(items.find(i => i.text.includes('docs/notes.md'))?.isCleared).toBe(true)
+  text = (await ui.find({ key: 'session-tools' }))?.text ?? ''
+  expect(text).toContain('2 compactions cleared 25.2k of this.')
+  await ui.unmount()
+})
+
+test('a new session starts counting from nothing, and the report lists the whole session', async ($, on) => {
+  const { talk, files } = engine(on, () => 88_223)
+  talk.messages = []
+  readsAnswered(on)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await sessionView($)
+  expect((await ui.find({ key: 'session-tools' }))?.text).toContain('No tool calls yet this session')
+
+  await $.tool.call({ tool: 'Read', file_path: NOTES, tool_use_id: 'toolu_n1' } as never)
+  const text = (await ui.find({ key: 'session-tools' }))?.text ?? ''
+  expect(text).toContain('1 call · since')
+  expect(text).not.toContain('Counting began at')
+  // Back to Now: the Context tab as it was.
+  await ui.select({ key: 'context-view', value: 'now' } as never)
+  expect(await ui.find({ key: 'session-tools' })).toBeUndefined()
+  expect(await ui.find({ key: 'contents' })).toBeDefined()
+  await ui.unmount()
+
+  await $.command.run({ command: 'usage-report', args: '' } as never)
+  const report = [...files.values()].find(t => t.includes('# ')) ?? ''
+  expect(report).toContain('## Tool use over the whole session')
+  expect(report).toMatch(/Since \d\d:\d\d: 10k in 1 call\./)
+  expect(report).toContain('- 10k · Read docs/notes.md')
+})
+
+test('the session tally: sizes, the cap on targets, and compactions', async () => {
+  expect(callTokens({ file_path: 'a' }, 'x'.repeat(400), { type: 'text' })).toBe(104)
+  // An image or a PDF at the set figure.
+  expect(callTokens({}, undefined, { type: 'image' })).toBe(1_601)
+
+  let t = emptyTally(0)
+  for (let i = 0; i < TARGETS_KEPT + 50; i++) t = withCall(t, { tool: 'Bash', label: `echo ${i}`, tokens: i + 1 })
+  expect(t.targets).toHaveLength(TARGETS_KEPT)
+  // The lightest went; every call still counts in the tool's total.
+  expect(t.targets.some(x => x.label === 'echo 0')).toBe(false)
+  expect(t.tools).toEqual([{ tool: 'Bash', tokens: ((TARGETS_KEPT + 50) * (TARGETS_KEPT + 51)) / 2, count: TARGETS_KEPT + 50, cleared: 0 }])
+  expect(t.calls).toBe(TARGETS_KEPT + 50)
+  // Long labels stay well inside what a kept value may hold.
+  let big = emptyTally(0)
+  for (let i = 0; i < 400; i++) big = withCall(big, { tool: 'Bash', label: `${'x'.repeat(300)}${i}`, tokens: i + 1 })
+  expect(JSON.stringify(big).length).toBeLessThan(100_000)
+
+  let c = withCall(withCall(emptyTally(0), { tool: 'Read', label: 'a.ts', tokens: 500 }), { tool: 'Read', label: 'b.ts', tokens: 300 })
+  c = compacted(c, [{ tool: 'Read', label: 'b.ts', tokens: 300 }])
+  expect(c.cleared).toBe(500)
+  expect(c.compactions).toBe(1)
+  expect(c.targets.map(x => [x.label, x.cleared])).toEqual([
+    ['a.ts', 500],
+    ['b.ts', 0],
+  ])
+  expect(withAgentCall(c, 40).agents).toEqual({ calls: 1, tokens: 40 })
 })

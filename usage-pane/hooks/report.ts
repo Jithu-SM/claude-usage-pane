@@ -9,9 +9,11 @@ import type {
   ModelBreakdown,
   PromptRow,
   PromptUsage,
+  SessionTools,
   Totals,
 } from '../types'
 import { shortPath, toolName } from './contents'
+import { rankedTally } from './sessiontools'
 import { alertMark, compact, duration, limitLabel, modelLabel, projectName, promptCost, TASK_LABELS, taskUsage, usd } from './format'
 import { aboutDuration, forecastOf } from './forecast'
 import { agentModelName, sumTokens, usedBy } from './models'
@@ -42,6 +44,8 @@ export type ReportInput = {
   agents: readonly BgAgent[]
   background: Background
   contents: ContextContents | null
+  /** Tool use over the whole session; absent in a report written before it was counted. */
+  sessionTools?: SessionTools | null
   /** The alerts raised this session, newest first. */
   alerts: AlertState['recent']
 }
@@ -385,6 +389,46 @@ export function reportText(r: ReportInput): string {
       }
       out.push('')
     }
+  }
+
+  // Tool use over the whole session, what compaction cleared included
+  const t = r.sessionTools ?? null
+  if (t !== null && (t.calls > 0 || t.agents.calls > 0)) {
+    const cleared =
+      t.compactions > 0
+        ? ` ${t.compactions === 1 ? 'A compaction' : `${t.compactions} compactions`} cleared ${compact(t.cleared)} of it.`
+        : ''
+    out.push(
+      '## Tool use over the whole session',
+      '',
+      `Since ${clockTime(t.since)}: ${compact(t.tokens)} in ${plural(t.calls, 'call')}.${cleared}`,
+      '',
+    )
+    if (t.isSeeded) out.push(`Counting began at ${clockTime(t.since)}, from what the context held then.`, '')
+    const { tools, targets } = rankedTally(t)
+    if (tools.length > 0) {
+      out.push(
+        ...table(
+          ['Tool', 'Tokens', 'Calls', 'Cleared'],
+          ['l', 'r', 'r', 'r'],
+          tools.map(x => [toolName(x.tool), compact(x.tokens), String(x.count), x.cleared > 0 ? compact(x.cleared) : '—']),
+        ),
+        '',
+      )
+    }
+    if (targets.length > 0) {
+      out.push('Largest:', '')
+      for (const item of targets.slice(0, ITEMS_LISTED)) {
+        const times = item.count > 1 ? ` ×${item.count}` : ''
+        const gone = item.cleared >= item.tokens ? ' (cleared)' : ''
+        out.push(`- ${compact(item.tokens)} · ${toolName(item.tool)}${item.label !== '' ? ` ${item.label}` : ''}${times}${gone}`)
+      }
+      out.push('')
+    }
+    if (t.agents.calls > 0) {
+      out.push(`Subagents' own tools read another ${compact(t.agents.tokens)} in ${plural(t.agents.calls, 'call')}.`, '')
+    }
+    out.push('Sizes are estimates, at about 4 characters per token.', '')
   }
 
   if (r.alerts.length > 0) {
