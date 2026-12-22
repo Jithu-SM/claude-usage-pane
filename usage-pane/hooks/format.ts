@@ -142,6 +142,13 @@ export function dayKey(ms: number): string {
 }
 
 /** The `count` local dates ending today, oldest first, labelled "Thu 28" and "Today". */
+/** "Mon 09:00": a time within the coming week, by its day. */
+export function dayTime(ms: number): string {
+  const d = new Date(ms)
+
+  return `${DAYS[d.getDay()]} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
 export function lastDays(now: number, count: number): { key: string; label: string }[] {
   const today = new Date(now)
 

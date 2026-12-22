@@ -2,6 +2,24 @@
 
 All notable changes to the `usage-pane` mod (called `usage-band` before 1.0.0). Versions follow [semantic versioning](https://semver.org).
 
+## [2.0.0] - 2026-12-22
+
+A redesign of the pane, to be quicker to read. Every figure, alert, reminder, budget, report and export is still there; some have moved.
+
+### Added
+
+- **A status line under the tabs**, on every tab and at the top of the minimized pane. It names the one thing that most needs you: a plan limit set to run out before it resets, the context near auto-compact (with a **Compact now** button), a budget past 80%, a limit past your warning level, or the prompt cache about to expire while you're idle. Otherwise it says "All clear", with where your pace takes the 5-hour limit.
+- **Cards** around each block on the desktop app, VS Code and mobile. The terminal keeps plain sections, where a border would cost columns.
+
+### Changed
+
+- **Now tab, shorter.** The budget is one line under the plan limits until a budget is half used. Last prompt and Session are merged into one **This session** card, in plain words ("read 314k (99% cached) · wrote 1.3k"), with the model name. The session's totals and cost by model are behind **Details**. A weekly limit more than a day from its reset says the day and time ("resets Mon 09:00").
+- **Context tab.** **In context now** and **Whole session** are buttons. Auto-compact on or off, the compaction window and **Compact now** moved here from Settings, beside what compacting would clear.
+- **History tab.** **Tokens** and **Cost**, and **Projects** and **Models**, are one row of buttons above the chart, in place of two dropdowns below it.
+- **Settings tab, one section at a time**: **Alerts**, **Reminders**, **Budgets** or **Display**, and the pane remembers which. Settings that are on or off are switches that flip with one press. Help text is down to a line each.
+- **Wording.** Headings are in sentence case. "What's filling it" is **What's in it**, and **Save usage report** is **Save report**.
+- **Screen readers** hear which button in a row is selected, and switches as "Sound: on" or "Sound: off".
+
 ## [1.7.38] - 2026-12-21
 
 ### Fixed
@@ -510,6 +528,7 @@ The release also includes everything built before it:
 - **0.2.0:** a restyled row.
 - **0.1.0:** a row above the message box with context fill, the last prompt's tokens and plan limits.
 
+[2.0.0]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.38...v2.0.0
 [1.7.38]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.37...v1.7.38
 [1.7.37]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.36...v1.7.37
 [1.7.36]: https://github.com/Jithu-SM/claude-usage-pane/compare/v1.7.35...v1.7.36

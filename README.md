@@ -2,41 +2,51 @@
 
 A Claude Code mod, `usage-pane`, that shows where your context and tokens go. It adds a **Usage** pane beside the chat, a usage line under each prompt, token counts on each task, and the context and 5-hour limit in the terminal's status line.
 
-Version 1.7.38. See the [changelog](CHANGELOG.md) for what changed in each release.
+Version 2.0.0. See the [changelog](CHANGELOG.md) for what changed in each release.
 
 Until version 1.0.0 the mod was called `usage-band`. If you have it installed under that name, see [Coming from usage-band](#coming-from-usage-band).
 
 ## The Usage pane
 
-The pane has four tabs: **Now**, **Context**, **History** and **Settings**. Click one, or press **1** to **4** while the pane has the focus.
+The pane has four tabs: **Now**, **Context**, **History** and **Settings**. Click one, or press **1** to **4** while the pane has the focus. On the desktop app, VS Code and mobile, each block sits in a card; the terminal keeps plain sections, where a border would cost columns.
 
 ```text
 [ Now ]  Context  History  Settings
 
-CONTEXT                                22%
-━━━━━━━━━────────────────────────────┃──
-88.2k of 400k · compacts at 92%
-Opus 5.5                 What's filling it
+✓ All clear · 5-hour limit on pace for about 58% by its reset
 
-PLAN LIMITS
-5-hour  ━━━━━━━━━━━━━━──────────── 55%
-        ⚠ At this pace it runs out in about 1h
-        resets in 2h 10m
+Context                                62%
+━━━━━━━━━━━━━━━━━━━━━━━━────────────┃──
+248k of 400k · compacts at 92%   What's in it
 
-LAST PROMPT                            42s
-314k in · 99% cached · 1.3k out
-2 requests · context +8.2k · ~$0.08
+Plan limits
+5-hour  ━━━━━━━━━━━───────────── 46%
+        resets in 1h 0m · on pace for about 58%
+Weekly  ━━━━━━━───────────────── 31%
+        resets Mon 09:00 · on pace for about 70%
+Budget · $1.20 of $5 today · $8 of $25 this week
 
-SESSION                             ~$3.20
-4 prompts · 1.2M in · 9.8k out
-Cache warm · expires in 4m
+This session                        ~$3.20
+Last prompt                  ~$0.08 · 42s
+read 314k (99% cached) · wrote 1.3k · context +8.2k
+4 prompts · Opus 5.5 · cache warm for 4m
+[ Details ]  [ Save report ]
 ```
+
+**The status line** under the tabs, on every tab, says the one thing that most needs you, or that all is clear. In order:
+
+- a plan limit that at this pace runs out before it resets (amber, or red within half an hour)
+- the context near auto-compact, with a **Compact now** button
+- a budget past 80% (red once it's over)
+- a plan limit past your warning level
+- the prompt cache expiring within 2 minutes while you're idle
+- otherwise "All clear", with where your pace takes the 5-hour limit
 
 ### Now
 
 What's happening in this session, on one screen:
 
-- **Context:** fill bar with a tick where auto-compact fires, and the model. **What's filling it** opens the Context tab. When the context is getting full, a **Compact now** button appears here.
+- **Context:** fill bar with a tick where auto-compact fires. **What's in it** opens the Context tab. When the context is getting full, the status line above offers **Compact now**.
 - **Plan limits:** 5-hour and weekly usage, with when each resets and where your pace takes it.
   - When a limit would run out first, an amber or red line says when: "⚠ At this pace it runs out in about 1h 20m".
   - Otherwise the reset line ends with roughly where you'll be, for example "on pace for about 64%".
@@ -44,10 +54,10 @@ What's happening in this session, on one screen:
   - For a weekly limit, it's the average since the week opened, which takes in nights and days off. Once a session has watched a full day, it's the rise over that day. A busy hour doesn't count as the week's pace, and there's no forecast in the week's first day.
   - A session only reads the limits when it gets a reply. When it hasn't for a while, for example while you worked in another session, the pace runs from its last reading, so the rise it missed is spread over the whole gap.
   - Once a limit's reset time passes, the row says when it reset and that the new figure comes with your next reply, with no forecast. The status line shows `5h reset` until then.
-- **Budget:** appears once you set a budget on the Settings tab. Each budget gets a bar and how much is used and left, for example "$6.20 of $10 · $3.80 left". A weekly budget also says when it resets.
+  - A reset within the day is a countdown ("resets in 2h 10m"); one further off is a day and time ("resets Mon 09:00").
+- **Budget:** appears once you set a budget on the Settings tab. While every budget is under half used, it's one line under the plan limits, for example "Budget · $1.20 of $5 today". From half used, each budget gets a bar and how much is used and left, for example "$6.20 of $10 · $3.80 left". A weekly budget also says when it resets.
   - The figures count every session and project, from the usage history. Other open sessions add theirs within a minute.
   - Bars turn amber at 80% and red at 100%.
-- **This prompt / Last prompt:** input, cached and output tokens, requests, context growth and cost. They're live while a prompt runs, then they show the last prompt. A prompt's cost includes the subagents it started, but not what agents from earlier prompts spent while it ran.
 - **Background:** appears only while there's background work. Each subagent is updated every 5 seconds, with:
   - its status, time running and what it's doing now
   - its type and model, tokens, share of its context window and cost
@@ -61,8 +71,12 @@ What's happening in this session, on one screen:
   - the tokens and cost of the replies Claude wrote to handle its notices (split evenly when one reply handles several tasks)
 
   A workflow also shows the tokens its own agents used. Those are counted from agent steps that no subagent list names while the workflow runs, so they're a close estimate.
-- **Session:** prompts, tokens, a cost estimate at API prices, and whether the prompt cache is warm. These figures stay with the conversation: a resume brings them back, and `/clear` starts them over. **Save usage report** saves a report of the session (see [Usage report](#usage-report)), and a link under it opens the last one.
-- **By model:** the session's cost split by the model that answered, most expensive first, with each model's share, tokens and whether it ran the main conversation, agents or both. When one model did everything, it's a single line, for example "All on Opus 5.5".
+- **This session:** the session's cost estimate at API prices, then:
+  - **This prompt / Last prompt:** its cost and time, the tokens it read (and how much came from the cache), wrote, and how much the context grew. Live while a prompt runs, then the last prompt. A prompt's cost includes the subagents it started, but not what agents from earlier prompts spent while it ran.
+  - The prompt count, the model, and whether the prompt cache is warm and for how long.
+  - **Details** shows the session's read and written tokens in all, the requests in the last prompt, and the cost by model.
+  - These figures stay with the conversation: a resume brings them back, and `/clear` starts them over. **Save report** saves a report of the session (see [Usage report](#usage-report)), and a link under it opens the last one.
+- **By model** (under **Details**): the session's cost split by the model that answered, most expensive first, with each model's share, tokens and whether it ran the main conversation, agents or both. When one model did everything, it's a single line, for example "All on Opus 5.5".
   - The dollars are Claude Code's own estimate, the same one `/cost` totals. The mod has no price list of its own.
   - Each subagent's cost is Claude Code's figure for that agent.
   - Each prompt's cost is how far the estimate rose while it ran, less what agents added in that time. It goes to the model that answered. If a prompt changed models partway, its cost is split by each model's tokens.
@@ -75,7 +89,9 @@ What fills the context window, so you can tell whether compacting is worth it:
 ```text
  Now  [ Context ]  History  Settings
 
-WHAT FILLS THE CONTEXT          88.2k of 400k
+[ In context now ]  Whole session
+
+What fills the context          88.2k of 400k
 System tools      21.2k ━━━━─────────────
 Tool use          17.1k ━━━──────────────
 Claude's replies     6k ━────────────────
@@ -83,7 +99,7 @@ Attachments          3k ━────────────────
 Your messages      1.2k ━────────────────
 280k free · compacts at 92%
 
-TOOL RESULTS                17.1k · 5 calls
+Largest tool results        17.1k · 5 calls
 Read 12.6k · Bash 4k · read 504
 
   11k Read src/checkout/cart.ts ×2
@@ -94,25 +110,29 @@ Read 12.6k · Bash 4k · read 504
 Tool use is 19% of the context. Compacting
 swaps the conversation for a short summary,
 which clears these.
+
+Compaction
+Auto-compact  [ ● On ]  Off
+Compact window  Auto
 [ Compact now ]
 ```
 
 - **What fills the context:** the categories /context lists (system prompt, tools, MCP tools, memory files and so on), with messages split into tool use, Claude's replies, your messages and attachments. Each bar is the row's share of what's in use.
-- **Tool results:** every tool call and its result still in the conversation, heaviest first: file reads, command output, searches, web pages, subagent reports and MCP results.
+- **Largest tool results:** every tool call and its result still in the conversation, heaviest first: file reads, command output, searches, web pages, subagent reports and MCP results.
   - Calls on the same target are grouped, so a file read three times shows once, as "×3".
   - A file shows relative to the project folder, and a command by its first line.
   - The line under the heading totals each tool.
   - The sizes are estimates. Text counts at about 4 characters per token, and an image or document at about 1,600 tokens. Where /context itemizes a tool, its calls are scaled to match.
-- **Compact now** compacts the conversation. The line above it says how much of the context is tool use.
+- **Compaction:** turn auto-compact on or off, choose the compaction window, or **Compact now**, beside what compacting would clear. The line above it says how much of the context is tool use.
 
 The tab reads the conversation as the model sees it. After a compaction, a rewind or a `/clear`, it lists only what's still there. While the tab is open, it measures again every 10 seconds and after each reply.
 
 #### Whole session
 
-Switch **Show** at the top of the tab from **Now** to **Whole session** to see which tools and files cost the most over the whole session, including what compaction has since cleared:
+Press **Whole session** at the top of the tab to see which tools and files cost the most over the whole session, including what compaction has since cleared:
 
 ```text
-WHOLE SESSION    312k · 148 calls · since 09:42
+Whole session    312k · 148 calls · since 09:42
 Read 120k · Bash 80k · WebFetch 30k · 4 more 12k
 
   42k Read src/checkout/cart.ts ×6
@@ -136,10 +156,10 @@ calls, outside this conversation.
 
 A bar chart of the last 7 days, one bar per day, split into a colour for each project or model. The heading gives the week's tokens, cost and prompts.
 
-- **Bars show** switches the bars between tokens and cost.
-- **Split by** switches the colours between projects and models.
+- **Tokens** and **Cost** switch what the bars measure.
+- **Projects** and **Models** switch what the colours split by.
 - A list gives each project's or model's share of the week, with its tokens and cost. The four biggest get a colour of their own, and the rest share one.
-- By model, each day's grey **Not split** part is whatever its total has beyond what was counted by model: days before version 0.16.0, compaction, and other spend not tied to one model. Model costs are split the same way as in the Session section's **By model** list.
+- By model, each day's grey **Not split** part is whatever its total has beyond what was counted by model: days before version 0.16.0, compaction, and other spend not tied to one model. Model costs are split the same way as in the This session card's **By model** list.
 - Every session adds what it uses, including its subagents and background work, so the chart covers all your sessions, not just the open one.
 - A worktree counts as its repository.
 
@@ -154,7 +174,7 @@ Busiest   shop 86% of the tokens
 Top model Opus 5.5 57% of the tokens
 ```
 
-- The busiest project and the top model are ranked by what **Bars show** is set to: tokens or cost.
+- The busiest project and the top model are ranked by what the bars measure: tokens or cost.
 - The top model's share counts only what was split by model, so it leaves out the **Not split** part.
 - Weeks follow your local date, the same as weekly budgets.
 - The first session you open in a new week also shows a summary line, for example "Last week (7–13 Dec): 3.5M tokens, up 75% · ~$34.00, up 36% · busiest: shop · mostly Opus 5.5". It shows once a week, however many sessions you open. There's no line after a week with no use.
@@ -165,7 +185,8 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 
 ### Settings
 
-- **Auto-compact:** turn it on or off, choose the compaction window, or compact now.
+One section at a time: press **Alerts**, **Reminders**, **Budgets** or **Display** at the top. The pane remembers which you last had open. Settings that are on or off are switches, "● On" or "○ Off", that flip with one press. Auto-compact is on the Context tab, beside what compacting clears.
+
 - **Alerts:** a pop-up and a short chime when something passes a level you choose:
   - context fills past 70, 80 or 90% (default 80%), with where auto-compact will kick in
   - a 5-hour or weekly plan limit passes 75, 90 or 95% (default 90%), with when it resets
@@ -198,22 +219,22 @@ The history is kept for 60 days. It starts when you install version 0.9.0, so ea
 - **Display:**
   - **Usage lines in the transcript:** turns off the line under each prompt and the line on finished task notices. Turn it back on and the earlier lines come back too.
   - **Usage chip by the message box:** turns off the chip. You can still open the pane with `/usage-pane`, or by right-clicking in the conversation.
-  - **Status line entry:** turns off the context and 5-hour limit in the terminal's status line. See [In the status line](#in-the-status-line).
+  - **Terminal's status line:** turns off the context and 5-hour limit in the terminal's status line. See [In the status line](#in-the-status-line).
   - **Weekly recap line:** turns off the line in the first session of each week. The History tab still has last week in full.
   - **Context bar warns:** where the context bar turns amber, then red. The default, **Near auto-compact**, is 15 and 5 points before auto-compact fires (75% and 90% when it's off). You can also pick fixed levels: 50 and 70%, 60 and 80%, 70 and 85%, 80 and 90%, or 85 and 95%.
   - **Plan limit bars warn:** where the 5-hour and weekly bars turn amber, then red. Pick 50 and 75%, 60 and 80%, 75 and 90% (the default), 80 and 95%, or 90 and 98%.
 
-  The warning levels set the colours of the bars, the figures beside them and the chip, and when the **Compact now** button shows on the Now tab. Alerts keep their own levels. These choices are saved for every session too.
+  The warning levels set the colours of the bars, the figures beside them and the chip, and when the status line offers **Compact now**. Alerts keep their own levels. These choices are saved for every session too.
 
   A change you make in one session leaves the others' changes in place, and reaches other open sessions at their next prompt or when their Settings tab opens.
 
 ### Accessibility
 
 - **Keyboard:** every control can be reached with Tab, and **1** to **4** switch tabs.
-- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses of agents, tasks and wake-ups are spelled out, for example "running: Explore the codebase" or "completed: Shell Run tests", repeat calls are counted as "3 times" rather than "×3", and the current tab is announced as selected.
+- **Screen readers:** in Claude Code's screen reader mode, the pane leaves out its bars, sparklines and chart blocks. The figures beside them already give the same information in words. Statuses of agents, tasks and wake-ups are spelled out, for example "running: Explore the codebase" or "completed: Shell Run tests", repeat calls are counted as "3 times" rather than "×3", the current tab and each chosen button are announced as selected, and switches read as "Sound: on" or "Sound: off".
 - **Not colour alone:** warnings carry a ⚠ mark as well as their amber or red colour.
 
-The minimized pane shows the context %, anything running in the background, and each plan limit with the time left when it would run out.
+The minimized pane starts with the status line, then shows the context %, anything running in the background, and each plan limit with the time left when it would run out.
 
 ## Before a big prompt
 
@@ -274,7 +295,7 @@ To hide these lines, turn off **Usage lines in the transcript** on the Settings 
 
 ## Usage report
 
-Send `/usage-report`, or press **Save usage report** in the pane's Session section, to save a summary of the session to a Markdown file. It goes in `~/.claude/usage-reports/`, named by date, time and project, for example `2026-12-09-1432-shop.md`. Each save is a new file, so earlier reports are kept.
+Send `/usage-report`, or press **Save report** in the pane's This session card, to save a summary of the session to a Markdown file. It goes in `~/.claude/usage-reports/`, named by date, time and project, for example `2026-12-09-1432-shop.md`. Each save is a new file, so earlier reports are kept.
 
 The report has:
 - **Summary:** the cost estimate, each budget you've set and how much of it is used, prompts, input and output tokens, context fill and each plan limit with where your pace takes it.
@@ -318,7 +339,7 @@ It opens when a session starts. Once you close it, it stays closed when the mod 
 - Right-click in the conversation and choose **Open Usage pane**.
 - Send `/usage-pane`.
 
-Mods can't add buttons to the app's top bar, so the chip is the closest one-click spot.
+Mods can't add buttons to the app's top bar or rows to its **+** pane menu, which lists only the app's own panes, so the chip is the closest one-click spot.
 
 ## Install
 
@@ -400,7 +421,7 @@ In the desktop app, use **+** next to the prompt box, then **Plugins**: add **us
 Start a new session. The first time `usage-pane` starts, it reads what `usage-band` saved and brings over:
 - your 7-day history, by project and by model
 - your alert and display settings
-- your Bars show and Split by choices
+- your History tab's Tokens or Cost and Projects or Models choices
 
 A toast says when it has done so. The history is added to whatever `usage-pane` has counted since it started. A setting comes over only if you haven't changed it in `usage-pane` yet. Once it has found usage-band's data, it doesn't look again.
 

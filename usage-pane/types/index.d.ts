@@ -393,6 +393,9 @@ export type SessionTools = {
 /** What the Context tab shows: the context now, or tool use over the whole session. */
 export type ContextView = 'now' | 'session'
 
+/** The part of the Settings tab on screen. */
+export type SettingsSection = 'alerts' | 'reminders' | 'budgets' | 'display'
+
 declare module 'claude-code' {
   interface PluginState {
     'usage-pane': {
@@ -421,6 +424,9 @@ declare module 'claude-code' {
       draftTokens: number | null
       sessionTools: Shaped<SessionTools | null>
       contextView: ContextView
+      settingsSection: SettingsSection
+      /** Whether the This session card shows its details: requests, totals, cost by model. */
+      sessionDetails: boolean
       totals: Shaped<Totals>
       costUsd: number | null
       costGuessed: boolean

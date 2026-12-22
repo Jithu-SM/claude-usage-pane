@@ -3,7 +3,7 @@ import type { Engine, MockClock } from 'claude-code/testing'
 import type { AgentInfo, ConfigRow, On, SessionContextBreakdown, SessionUsage, TurnUsage } from 'claude-code'
 
 import { fitLabel, shortPath, targetOf, toolName } from '../hooks/contents'
-import { compact, compactPercentOf, dayKey, modelLabel, projectName, snippet, usd } from '../hooks/format'
+import { compact, compactPercentOf, dayKey, dayTime, modelLabel, projectName, snippet, usd } from '../hooks/format'
 import { budgetsOf, periodDays, weekStartKey, withBudget } from '../hooks/budget'
 import { base64Utf16le, systemNotifyCommand, toastScript } from '../hooks/notify'
 import { changeText, hasUseBefore, recapLine, recapOf, weekKeys, weekLabel } from '../hooks/recap'
@@ -452,6 +452,18 @@ function limitReading(percent: number, resetsAt: number) {
 }
 
 /** A local date as the history keys it, `daysAgo` days back. */
+/** An on or off switch's state, from its label ("● Sound", or "Sound: on" for a screen reader). */
+function switchOf(tree: unknown, key: string): 'on' | 'off' {
+  const label = String(propsOf(tree as never, key)?.label ?? '')
+
+  return label.startsWith('●') || label.endsWith(': on') ? 'on' : 'off'
+}
+
+/** Sets a switch, pressing it only when it isn't so already. */
+async function setSwitch(ui: { drawn: () => Promise<unknown>; press: (q: { key: string }) => Promise<unknown> }, key: string, value: 'on' | 'off') {
+  if (switchOf(await ui.drawn(), key) !== value) await ui.press({ key })
+}
+
 function localDay(daysAgo = 0): string {
   const now = new Date()
   const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, 12)
@@ -535,14 +547,16 @@ for (const surface of SURFACES) {
     expect(context).toContain('22%')
     expect(context).toContain('88.2k of 400k')
     expect(context).toContain('compacts at 92%')
-    expect(context).toContain('Opus 5.5')
     // The breakdown is on the Context tab, a press away.
     expect(context).not.toContain('Messages')
-    expect(context).toContain("What's filling it")
+    expect(context).toContain("What's in it")
+    // The status line under the tabs says all is well.
+    expect((await ui.find({ key: 'status' }))?.text).toContain('All clear')
 
-    expect((await ui.find({ key: 'prompt' }))?.text).toContain('Shows once you send a prompt')
+    expect((await ui.find({ key: 'prompt' }))?.text).toContain("Your prompts' usage shows here once you send one")
     const session = (await ui.find({ key: 'session' }))?.text ?? ''
     expect(session).toContain('~$3.20')
+    expect(session).toContain('Opus 5.5')
     expect(session).toContain('warm')
     const limits = (await ui.find({ key: 'limits' }))?.text ?? ''
     expect(limits).toContain('5-hour')
@@ -571,10 +585,10 @@ for (const surface of SURFACES) {
 
     let ui = await mount()
     let prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
-    expect(prompt).toContain('THIS PROMPT')
+    expect(prompt).toContain('This prompt')
     expect(prompt).toContain('running')
-    expect(prompt).toContain('628k') // 2 × 314.2k in
-    expect(prompt).toContain('2.6k') // 2 × 1.3k out
+    expect(prompt).toContain('read 628k') // 2 × 314.2k in
+    expect(prompt).toContain('wrote 2.6k') // 2 × 1.3k out
     await ui.unmount()
 
     tokens = 88_223
@@ -589,7 +603,7 @@ for (const surface of SURFACES) {
 
     ui = await mount()
     prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
-    expect(prompt).toContain('LAST PROMPT')
+    expect(prompt).toContain('Last prompt')
     expect(prompt).toContain('+8.2k')
     expect((await ui.find({ key: 'session' }))?.text).toContain('1 prompt ·')
     await ui.unmount()
@@ -859,8 +873,8 @@ for (const surface of SURFACES) {
     expect((await ui.find({ key: 'alerts' }))?.text).toContain('Context 73% full')
 
     await ui.select({ key: 'alert-context', value: 'off' } as never)
-    await ui.select({ key: 'alert-sound', value: 'off' } as never)
-    await ui.select({ key: 'alert-notify', value: 'on' } as never)
+    await setSwitch(ui, 'alert-sound', 'off')
+    await setSwitch(ui, 'alert-notify', 'on')
     await ui.select({ key: 'alert-forecast', value: '30' } as never)
     expect(stored.get('alerts')).toEqual({
       context: null,
@@ -954,7 +968,7 @@ for (const surface of SURFACES) {
     expect(history).toContain('970k') // yesterday
     expect(history).toContain('shop')
     expect(history).toContain('garden')
-    expect(history).toContain('LAST 7 DAYS1.7M · ~$4.40 · 6 prompts')
+    expect(history).toContain('Last 7 days1.7M · ~$4.40 · 6 prompts')
     await ui.unmount()
   })
 
@@ -995,7 +1009,7 @@ for (const surface of SURFACES) {
     expect(history).toContain('100% · 316k · ~$1.50')
     expect(history).toContain('316k · ~$1.50 · 1 prompt')
 
-    await ui.select({ key: 'history-metric', value: 'cost' } as never)
+    await ui.press({ key: 'history-metric-cost' })
     expect(stored.get('historyMetric')).toBe('cost')
     history = (await ui.find({ key: 'history' }))?.text ?? ''
     expect(history).toContain('~$1.50')
@@ -1055,8 +1069,8 @@ for (const surface of SURFACES) {
       $.ui.mount({ plugin: 'usage-pane', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
     let ui = await mount()
     await ui.press({ key: 'tab-history' })
-    await ui.select({ key: 'history-metric', value: 'cost' } as never)
-    await ui.select({ key: 'history-split', value: 'model' } as never)
+    await ui.press({ key: 'history-metric-cost' })
+    await ui.press({ key: 'history-split-model' })
     expect(stored.get('historySplit')).toBe('model')
     let models = (await ui.find({ key: 'models' }))?.text ?? ''
     for (const part of [
@@ -1083,7 +1097,7 @@ for (const surface of SURFACES) {
     expect((await ui.find({ key: 'days' }))?.text).not.toContain('░')
     models = (await ui.find({ key: 'models' }))?.text ?? ''
     expect(models).toContain('Not split')
-    await ui.select({ key: 'history-split', value: 'project' } as never)
+    await ui.press({ key: 'history-split-project' })
     expect(stored.get('historySplit')).toBe('project')
     expect((await ui.find({ key: 'projects' }))?.text).toContain('garden')
     await ui.unmount()
@@ -1156,7 +1170,7 @@ for (const surface of SURFACES) {
       props: paneProps(),
     } as never)
     expect(await ui.find({ key: 'controls' })).toBeUndefined()
-    await ui.press({ key: 'tab-settings' })
+    await ui.press({ key: 'tab-context' })
     await ui.press({ key: 'auto-off' })
     await ui.select({ key: 'window', value: '200000' } as never)
 
@@ -1195,8 +1209,8 @@ for (const surface of SURFACES) {
     expect(await has('contents')).toBe(false)
 
     await ui.press({ key: 'tab-settings' })
-    expect(await has('controls')).toBe(true)
     expect(await has('alerts')).toBe(true)
+    expect(await has('controls')).toBe(false)
     expect(await has('history')).toBe(false)
 
     await ui.press({ key: 'tab-now' })
@@ -1317,7 +1331,7 @@ for (const surface of SURFACES) {
     await ui.press({ key: 'tab-context' })
     const drawn = JSON.stringify(await ui.drawn())
     expect(drawn).toContain('Context, selected')
-    expect(drawn).toContain('/checkout/cart.ts')
+    expect(drawn).toContain('cart.ts')
     expect(drawn).toContain(' · 2 times')
     expect(drawn).not.toContain('×')
     expect(drawn).not.toContain('━')
@@ -1341,14 +1355,15 @@ for (const surface of SURFACES) {
       props: paneProps(),
     } as never)
     await ui.press({ key: 'tab-settings' })
+    await ui.press({ key: 'settings-section-display' })
     let drawn = await ui.drawn()
-    expect(propsOf(drawn, 'show-lines')?.value).toBe('on')
-    expect(propsOf(drawn, 'show-chip')?.value).toBe('on')
+    expect(switchOf(drawn, 'show-lines')).toBe('on')
+    expect(switchOf(drawn, 'show-chip')).toBe('on')
     expect(propsOf(drawn, 'warn-limits')?.value).toBe('75-90')
     expect(propsOf(drawn, 'warn-context')?.value).toBe('auto')
 
-    await ui.select({ key: 'show-lines', value: 'off' } as never)
-    await ui.select({ key: 'show-chip', value: 'off' } as never)
+    await setSwitch(ui, 'show-lines', 'off')
+    await setSwitch(ui, 'show-chip', 'off')
     expect(stored.get('display')).toEqual({
       transcriptLines: false,
       chip: false,
@@ -1375,12 +1390,12 @@ for (const surface of SURFACES) {
     expect(await chip.find({ key: 'usage-chip' })).toBeUndefined()
 
     // On again: the lines come back, the earlier ones too.
-    await ui.select({ key: 'show-lines', value: 'on' } as never)
-    await ui.select({ key: 'show-chip', value: 'on' } as never)
+    await setSwitch(ui, 'show-lines', 'on')
+    await setSwitch(ui, 'show-chip', 'on')
     expect((await line.find({ key: 'prompt-usage-p-t1' }))?.text).toContain('in')
     expect(await chip.find({ key: 'usage-chip' })).toBeDefined()
     drawn = await ui.drawn()
-    expect(propsOf(drawn, 'show-chip')?.value).toBe('on')
+    expect(switchOf(drawn, 'show-chip')).toBe('on')
     await line.unmount()
     await chip.unmount()
     await ui.unmount()
@@ -1413,6 +1428,7 @@ for (const surface of SURFACES) {
 
     // Back to the defaults: near auto-compact (amber at 77%) and 75% for the limits.
     await ui.press({ key: 'tab-settings' })
+    await ui.press({ key: 'settings-section-display' })
     await ui.select({ key: 'warn-context', value: 'auto' } as never)
     await ui.select({ key: 'warn-limits', value: '75-90' } as never)
     expect((await ui.find({ key: 'display' }))?.text).toContain(
@@ -1469,6 +1485,9 @@ for (const surface of SURFACES) {
     cost = 0.5
     await done('t1')
     let ui = await mount()
+    // The cost by model is in the session card's details.
+    expect(await ui.find({ key: 'by-model' })).toBeUndefined()
+    await ui.press({ key: 'session-details' })
     expect((await ui.find({ key: 'by-model' }))?.text).toContain('All on Opus 5.5 · main conversation')
     await ui.unmount()
 
@@ -1512,7 +1531,9 @@ for (const surface of SURFACES) {
     } as never)
     const drawn = JSON.stringify(await ui.drawn())
     expect(drawn).toContain('22%')
-    expect(drawn).not.toContain('AUTO-COMPACT')
+    expect(drawn).not.toContain('Compaction')
+    // The status line comes first.
+    expect(drawn).toContain('All clear')
     await ui.unmount()
   })
 }
@@ -2010,6 +2031,7 @@ test('budgets count every session and project, and alert at 80% and 100%', async
 
   let ui = await mount()
   await ui.press({ key: 'tab-settings' })
+  await ui.press({ key: 'settings-section-budgets' })
   await ui.select({ key: 'budget-all-daily', value: '5' } as never)
   await ui.select({ key: 'budget-project-weekly', value: '25' } as never)
   const none = { daily: null, weekly: null }
@@ -2035,7 +2057,7 @@ test('budgets count every session and project, and alert at 80% and 100%', async
   await ui.press({ key: 'tab-now' })
   const budget = (await ui.find({ key: 'budget' }))?.text ?? ''
   for (const part of [
-    'BUDGET',
+    'Budget',
     'All projects',
     'Today',
     '80%',
@@ -2243,12 +2265,13 @@ test('reminder settings are saved, and the test button sends a notification', as
 
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   await ui.press({ key: 'tab-settings' })
-  expect((await ui.find({ key: 'reminders' }))?.text).toContain('REMINDERS')
+  await ui.press({ key: 'settings-section-reminders' })
+  expect((await ui.find({ key: 'reminders' }))?.text).toContain('As notifications')
   // Turned off: the booked reminder is taken back.
   await ui.select({ key: 'remind-limit', value: 'off' } as never)
   expect(cancelled).toContain('limit-reset-five_hour')
   await ui.select({ key: 'remind-cache', value: 'always' } as never)
-  await ui.select({ key: 'remind-notify', value: 'off' } as never)
+  await setSwitch(ui, 'remind-notify', 'off')
   const saved = stored.get('alerts') as { limitReset: number | null; cacheReminder: string; remindNotify: boolean }
   expect([saved.limitReset, saved.cacheReminder, saved.remindNotify]).toEqual([null, 'always', false])
 
@@ -2264,6 +2287,7 @@ const TEST_TEXT = 'Test notification: usage reminders reach you like this'
 async function pressTest($: Engine) {
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   await ui.press({ key: 'tab-settings' })
+  await ui.press({ key: 'settings-section-reminders' })
   await ui.press({ key: 'remind-test' })
   await ui.unmount()
 }
@@ -2440,7 +2464,7 @@ test('the History tab has last week in full, ranked by what the bars show', asyn
   await ui.press({ key: 'tab-history' })
   const recap = (await ui.find({ key: 'recap' }))?.text ?? ''
   for (const part of [
-    'LAST WEEK7–13 Dec',
+    'Last week7–13 Dec',
     '3.5M',
     'up 75% on 2M',
     '~$34.00',
@@ -2458,7 +2482,7 @@ test('the History tab has last week in full, ranked by what the bars show', asyn
     expect(recap).toContain(part)
   }
   // By cost: shop had $30 of $34, Opus $20 against Haiku's $14.
-  await ui.select({ key: 'history-metric', value: 'cost' } as never)
+  await ui.press({ key: 'history-metric-cost' })
   const byCost = (await ui.find({ key: 'recap' }))?.text ?? ''
   expect(byCost).toContain('88% of the cost')
   expect(byCost).toContain('59% of the cost')
@@ -2482,8 +2506,9 @@ test("a recap another session showed isn't shown again, and the switch turns the
     props: paneProps(),
   } as never)
   await ui.press({ key: 'tab-settings' })
-  expect(propsOf(await ui.drawn(), 'show-recap')?.value).toBe('on')
-  await ui.select({ key: 'show-recap', value: 'off' } as never)
+  await ui.press({ key: 'settings-section-display' })
+  expect(switchOf(await ui.drawn(), 'show-recap')).toBe('on')
+  await setSwitch(ui, 'show-recap', 'off')
   expect((stored.get('display') as { weeklyRecap: boolean }).weeklyRecap).toBe(false)
   expect((await ui.find({ key: 'display' }))?.text ?? '').toContain('The History tab still has last week in full.')
   await ui.unmount()
@@ -2511,7 +2536,7 @@ test('a week with nothing used shows no line, and the History tab says when the 
     props: paneProps(),
   } as never)
   await ui.press({ key: 'tab-history' })
-  expect((await ui.find({ key: 'recap' }))?.text ?? '').toBe('LAST WEEK7–13 DecYour first recap comes next Monday')
+  expect((await ui.find({ key: 'recap' }))?.text ?? '').toBe('Last week7–13 DecYour first recap comes next Monday')
   await ui.unmount()
 })
 
@@ -2694,8 +2719,9 @@ test('the status line entry can be switched off', async ($, on) => {
     props: paneProps(),
   } as never)
   await pane.press({ key: 'tab-settings' })
-  expect(propsOf(await pane.drawn(), 'show-status-line')?.value).toBe('on')
-  await pane.select({ key: 'show-status-line', value: 'off' } as never)
+  await pane.press({ key: 'settings-section-display' })
+  expect(switchOf(await pane.drawn(), 'show-status-line')).toBe('on')
+  await setSwitch(pane, 'show-status-line', 'off')
   expect((stored.get('display') as { statusLine: boolean }).statusLine).toBe(false)
   await pane.unmount()
 
@@ -3126,7 +3152,7 @@ async function sessionView($: Engine) {
     props: paneProps(),
   } as never)
   await ui.press({ key: 'tab-context' })
-  await ui.select({ key: 'context-view', value: 'session' } as never)
+  await ui.press({ key: 'context-view-session' })
 
   return ui
 }
@@ -3237,7 +3263,7 @@ test('a new session starts counting from nothing, and the report lists the whole
   expect(text).toContain('1 call · since')
   expect(text).not.toContain('Counting began at')
   // Back to Now: the Context tab as it was.
-  await ui.select({ key: 'context-view', value: 'now' } as never)
+  await ui.press({ key: 'context-view-now' })
   expect(await ui.find({ key: 'session-tools' })).toBeUndefined()
   expect(await ui.find({ key: 'contents' })).toBeDefined()
   await ui.unmount()
@@ -3393,7 +3419,7 @@ test('a failed CronCreate, ScheduleWakeup or TaskStop changes nothing, and the p
 
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   const drawn = JSON.stringify(await ui.drawn())
-  expect(drawn).toContain('CONTEXT')
+  expect(drawn).toContain('Context')
   const section = (await ui.find({ key: 'background' }))?.text ?? ''
   expect(section).toContain('1 running')
   expect(section).toContain('Dev server')
@@ -3428,12 +3454,12 @@ test('a teammate dropped before it was seen to finish ends, and an idle one is n
   expect(text).toContain('✓')
 })
 
-test('the model under the context bar and in the report follows /model', async ($, on) => {
+test('the model in the session card and in the report follows /model', async ($, on) => {
   const { model, files } = engine(on, () => 88_223)
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
   const contextText = async () => {
     const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
-    const text = (await ui.find({ key: 'context' }))?.text ?? ''
+    const text = (await ui.find({ key: 'session' }))?.text ?? ''
     await ui.unmount()
 
     return text
@@ -3458,10 +3484,12 @@ test("saving a setting keeps what another session saved, and each prompt takes u
   stored.set('alerts', { ...(stored.get('alerts') as object | undefined), sound: false, context: 50 })
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   await ui.press({ key: 'tab-settings' })
+  await ui.press({ key: 'settings-section-budgets' })
   // Opening Settings shows them.
   expect(propsOf(await ui.drawn(), 'budget-all-daily')?.value).toBe('10')
   await ui.select({ key: 'budget-all-weekly', value: '50' } as never)
-  await ui.select({ key: 'alert-notify', value: 'on' } as never)
+  await ui.press({ key: 'settings-section-alerts' })
+  await setSwitch(ui, 'alert-notify', 'on')
   await ui.unmount()
   const budgets = stored.get('budgets') as { all: { cost: { daily: number | null; weekly: number | null } } }
   expect(budgets.all.cost).toEqual({ daily: 10, weekly: 50 })
@@ -3627,11 +3655,11 @@ test('the cache reads cold once its expiry passes with no reply since', async ($
 
     return text
   }
-  expect(await sessionText()).toContain('Cache warm · expires in 4m')
+  expect(await sessionText()).toContain('cache warm for 4m')
   await clock.advance(5 * MINUTE)
   const text = await sessionText()
-  expect(text).toContain('Cache cold')
-  expect(text).not.toContain('Cache warm')
+  expect(text).toContain('cache cold')
+  expect(text).not.toContain('cache warm')
 })
 
 test('in screen reader mode, background tasks and wake-ups say their status in words', async ($, on) => {
@@ -3710,7 +3738,7 @@ test('history: the bars start in one column when a day costs $10 or more', async
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'terminal', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   await ui.press({ key: 'tab-history' })
-  await ui.select({ key: 'history-metric', value: 'cost' } as never)
+  await ui.press({ key: 'history-metric-cost' })
   // Each figure is padded to the widest one, "~$12.34", so every bar starts in the same column.
   const days = (await ui.find({ key: 'days' }))?.text ?? ''
   expect(days).toMatch(/[A-Z][a-z]{2} [ \d]\d ~\$0\.40█/)
@@ -3745,7 +3773,7 @@ test('the alerts heading and the agents line count past what their lists keep', 
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   const background = (await ui.find({ key: 'background' }))?.text ?? ''
   expect(background).toContain('55 agents this session · ~$5.50')
-  expect(background).toContain('+ 49 earlier')
+  expect(background).toContain('+ 51 earlier')
   expect(background).toContain('Job 54')
   expect(background).not.toContain('earlier agents')
   await ui.press({ key: 'tab-settings' })
@@ -3821,7 +3849,7 @@ test('a prompt rebuilt after a reload leaves out the requests it can not know; t
   await $.turn.complete({ answer: 'done', durationMs: 4000, isAborted: false, turnId: 'mid', reason: 'answer', usage: STEP_USAGE })
   ui = await mount('dock')
   const prompt = (await ui.find({ key: 'prompt' }))?.text ?? ''
-  expect(prompt).toContain('out')
+  expect(prompt).toContain('wrote 1.3k')
   expect(prompt).not.toContain('0 requests')
   expect(prompt).not.toContain('request')
   await ui.unmount()
@@ -3835,7 +3863,8 @@ test('in a terminal, turning notifications off after the reset reminder was arme
   await $.session.measure(measuredWith(88_223, 100, resetsAt))
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'terminal', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   await ui.press({ key: 'tab-settings' })
-  await ui.select({ key: 'remind-notify', value: 'off' } as never)
+  await ui.press({ key: 'settings-section-reminders' })
+  await setSwitch(ui, 'remind-notify', 'off')
   await ui.unmount()
   await clock.advance(3_600_000 + 1_000)
   expect(toasts).toContain('⏰ Your 5-hour limit has reset. It had reached 100%.')
@@ -4129,5 +4158,172 @@ test('where auto-compact runs, guarded against a window not yet known', async ($
   await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
   const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'terminal', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
   expect(JSON.stringify(await ui.drawn())).not.toMatch(/Infinity|NaN/)
+  await ui.unmount()
+})
+
+test('the status line under the tabs says what most needs you, or that all is clear', async ($, on) => {
+  const { clock, stored } = engine(on, () => 88_223)
+  const status = async () => {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const text = (await ui.find({ key: 'status' }))?.text ?? ''
+    const canCompact = (await ui.find({ key: 'compact-now-context' })) !== undefined
+    await ui.press({ key: 'tab-settings' })
+    const onSettings = (await ui.find({ key: 'status' }))?.text ?? ''
+    await ui.unmount()
+
+    return { text, canCompact, onSettings }
+  }
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  let s = await status()
+  expect(s.text).toContain('✓ All clear')
+  expect(s.canCompact).toBe(false)
+  // On every tab.
+  expect(s.onSettings).toBe(s.text)
+
+  // Context near auto-compact: amber, with a way to compact.
+  await $.session.measure(measured(345_000, 5))
+  s = await status()
+  expect(s.text).toContain('⚠ Context 86%, near auto-compact at 92%')
+  expect(s.canCompact).toBe(true)
+
+  // A limit that runs out before it resets comes first.
+  const resetsAt = clock.now() + 120 * 60_000
+  await $.session.measure(measuredWith(345_000, 70, resetsAt))
+  await clock.advance(10 * 60_000)
+  await $.session.measure(measuredWith(345_000, 80, resetsAt))
+  s = await status()
+  expect(s.text).toContain('At this pace the 5-hour limit runs out in about 20m')
+  expect(s.canCompact).toBe(false)
+
+  void stored
+})
+
+test('the status line names a budget past 80% when nothing else needs you', async ($, on) => {
+  const { stored } = engine(on, () => 88_223)
+  stored.set('budgets', { measure: 'cost', all: { cost: { daily: 1, weekly: null } }, projects: {} })
+  stored.set('history', { days: { [localDay(0)]: { '/Users/me/code/shop': { input: 1, cached: 1, output: 1, costUsd: 0.9, prompts: 1 } } } })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  expect((await ui.find({ key: 'status' }))?.text).toContain('⚠ 90% of your daily budget used')
+  await ui.unmount()
+})
+
+test('a budget far from its limit is one line on the Now tab; from half used it gets its bars', async ($, on) => {
+  const { stored } = engine(on, () => 88_223)
+  stored.set('budgets', { measure: 'cost', all: { cost: { daily: 50, weekly: null } }, projects: {} })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  let ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  // Inside the plan limits card, as a line.
+  expect((await ui.find({ key: 'limits' }))?.text).toContain('Budget · $0 of $50 today')
+  await ui.unmount()
+  stored.set('budgets', { measure: 'cost', all: { cost: { daily: 5, weekly: null } }, projects: {} })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  stored.set('history', { days: { [localDay(0)]: { '/Users/me/code/shop': { input: 1, cached: 1, output: 1, costUsd: 3, prompts: 1 } } } })
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  const budget = (await ui.find({ key: 'budget' }))?.text ?? ''
+  expect(budget).toContain('Budget')
+  expect(budget).toContain('Today')
+  expect(budget).toContain('60%')
+  expect((await ui.find({ key: 'limits' }))?.text).not.toContain('Budget ·')
+  await ui.unmount()
+})
+
+test('cards on the app surfaces, plain sections in the terminal', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  for (const [surface, hasCards] of [['desktop', true], ['vscode', true], ['mobile', true], ['terminal', false]] as const) {
+    const ui = await $.ui.mount({ plugin: 'usage-pane', surface, component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+    const tree = await ui.drawn()
+    for (const key of ['context', 'limits', 'session']) {
+      expect(propsOf(tree, key)?.borderStyle === 'round').toBe(hasCards)
+    }
+    await ui.unmount()
+  }
+})
+
+test('Settings shows one section at a time, and remembers which', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const mount = () => $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  let ui = await mount()
+  await ui.press({ key: 'tab-settings' })
+  const shown = async () =>
+    (await Promise.all(['alerts', 'reminders', 'budget-settings', 'display'].map(async k => ((await ui.find({ key: k })) ? k : null)))).filter(
+      k => k !== null,
+    )
+  expect(await shown()).toEqual(['alerts'])
+  await ui.press({ key: 'settings-section-reminders' })
+  expect(await shown()).toEqual(['reminders'])
+  await ui.press({ key: 'settings-section-budgets' })
+  expect(await shown()).toEqual(['budget-settings'])
+  await ui.press({ key: 'settings-section-display' })
+  expect(await shown()).toEqual(['display'])
+  await ui.unmount()
+  ui = await mount()
+  expect(await shown()).toEqual(['display'])
+  await ui.unmount()
+})
+
+test('switches flip with one press, and read as on or off for a screen reader', async ($, on) => {
+  const { stored, reader } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  let ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-settings' })
+  expect(propsOf(await ui.drawn(), 'alert-sound')?.label).toBe('● Sound')
+  await ui.press({ key: 'alert-sound' })
+  expect((stored.get('alerts') as { sound: boolean }).sound).toBe(false)
+  expect(propsOf(await ui.drawn(), 'alert-sound')?.label).toBe('○ Sound')
+  await ui.unmount()
+  reader.isOn = true
+  ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  expect(propsOf(await ui.drawn(), 'alert-sound')?.label).toBe('Sound: off')
+  expect(propsOf(await ui.drawn(), 'settings-section-alerts')?.label).toBe('Alerts, selected')
+  await ui.unmount()
+})
+
+test('compaction lives on the Context tab, beside what it would clear', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  await ui.press({ key: 'tab-context' })
+  expect((await ui.find({ key: 'controls' }))?.text).toContain('Compaction')
+  await ui.press({ key: 'context-view-session' })
+  expect(await ui.find({ key: 'controls' })).toBeDefined()
+  await ui.press({ key: 'tab-settings' })
+  expect(await ui.find({ key: 'controls' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('This session keeps its totals and cost by model behind Details', async ($, on) => {
+  engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ answer: 'done', durationMs: 1000, isAborted: false, turnId: 't1', reason: 'answer', usage: STEP_USAGE })
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  let session = (await ui.find({ key: 'session' }))?.text ?? ''
+  expect(session).toContain('Last prompt')
+  expect(session).toContain('read 314k (99% cached) · wrote 1.3k')
+  expect(session).toContain('1 prompt · Opus 5.5')
+  expect(session).not.toContain('in all')
+  await ui.press({ key: 'session-details' })
+  session = (await ui.find({ key: 'session' }))?.text ?? ''
+  expect(session).toContain('Read 314k · wrote 1.3k in all · 1 request in the last prompt')
+  expect(propsOf(await ui.drawn(), 'session-details')?.label).toBe('Hide details')
+  await ui.unmount()
+})
+
+test('a weekly limit more than a day from its reset says the day and time', async ($, on) => {
+  const { clock } = engine(on, () => 88_223)
+  await $.session.start({ cwd: '/tmp', surface: null, isInteractive: true })
+  const at = clock.now() + 3 * 24 * 3_600_000
+  await $.session.measure({
+    ...usage(88_223),
+    rateLimits: [{ kind: 'seven_day', percentUsed: 31, resetsAt: new Date(at).toISOString() }],
+    changed: ['context'],
+  } as never)
+  const ui = await $.ui.mount({ plugin: 'usage-pane', surface: 'desktop', component: 'Pane', requestId: 'usage', props: paneProps() } as never)
+  expect((await ui.find({ key: 'limits' }))?.text).toContain(`resets ${dayTime(at)}`)
   await ui.unmount()
 })
